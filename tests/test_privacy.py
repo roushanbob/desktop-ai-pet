@@ -111,6 +111,7 @@ def test_balanced_click_wake_and_plain_chat(ui, monkeypatch):
 
 def test_cancel_and_privacy_mode(ui, monkeypatch):
     main, pet = ui
+    pet._settings.review_before_sharing = True
     review = Mock(return_value=None)
     monkeypatch.setattr(main, "request_image", review)
     pet._live.send_screen_bundle = Mock()
@@ -126,6 +127,7 @@ def test_cancel_and_privacy_mode(ui, monkeypatch):
 
 def test_lock_cancels_and_persists(ui, monkeypatch, tmp_path):
     main, pet = ui
+    pet._settings.review_before_sharing = True
     pet._live._resumption_handle = "old"
     pet._live.start_session = Mock()
     pet._fallback_voice.start_turn = Mock()

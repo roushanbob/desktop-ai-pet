@@ -74,7 +74,15 @@ def _normalize_phrase(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-_WAKE_GREETINGS = {"hey", "hay", "he", "hi", "hello", "ok", "okay", "suno"}
+_WAKE_GREETINGS = {"hey", "hay", "he", "hi", "hello", "ok", "okay", "suno", "a", "eh", "ey", "ae", "oye", "yo"}
+
+
+def _phonetic_wake_key(word: str) -> str:
+    w = re.sub(r"[^a-z]", "", (word or "").lower())
+    w = w.replace("p", "b").replace("v", "b")
+    w = re.sub(r"[aou]+", "o", w)
+    w = re.sub(r"(.)\1+", r"\1", w)
+    return w
 
 
 def matches_custom_wake_phrase(
@@ -110,7 +118,9 @@ def matches_custom_wake_phrase(
             spoken_name = "".join(t_words[1 : len(p_words)])
             if spoken_name == target_name:
                 return True
-            if len(target_name) >= 4 and SequenceMatcher(None, spoken_name, target_name).ratio() >= 0.84:
+            if len(target_name) >= 3 and _phonetic_wake_key(spoken_name) == _phonetic_wake_key(target_name):
+                return True
+            if len(target_name) >= 4 and SequenceMatcher(None, spoken_name, target_name).ratio() >= 0.80:
                 return True
         # Fused exact token match only (e.g. "heybob"), no loose fuzzy matching that triggers on random sounds
         if len(t_words) <= 2 and t_norm.replace(" ", "") == p_norm.replace(" ", ""):
@@ -359,7 +369,7 @@ class WakeWordListener(QObject):
                 ) as stream:
                     chunks: list[bytes] = []
                     noise_samples: list[float] = []
-                    threshold = 300.0
+                    threshold = 120.0
                     heard = False
                     speech_blocks = 0
                     speech_start = 0.0
@@ -375,7 +385,7 @@ class WakeWordListener(QObject):
                             noise_samples.append(rms)
                             if len(noise_samples) == 8:
                                 ambient = sorted(noise_samples)[len(noise_samples) // 2]
-                                threshold = max(320.0, min(950.0, ambient * 3.0 + 110.0))
+                                threshold = max(95.0, min(550.0, ambient * 2.0 + 45.0))
 
                         if rms >= threshold:
                             if not heard:
@@ -387,22 +397,22 @@ class WakeWordListener(QObject):
 
                         if heard:
                             chunks.append(raw)
-                            # Wake word is a short call (<2.0s) followed by a brief pause; continuous audio (e.g. YouTube video) is ignored
+                            # Wake word is a short call (<2.4s) followed by a brief pause; continuous audio (e.g. YouTube video) is ignored
                             dur = now - speech_start
-                            paused_after_speech = (now - last_speech) >= 0.45
-                            if paused_after_speech or dur >= 2.0:
+                            paused_after_speech = (now - last_speech) >= 0.35
+                            if paused_after_speech or dur >= 2.4:
                                 clip_bytes = b"".join(chunks)
                                 blocks_heard = speech_blocks
                                 chunks.clear()
                                 heard = False
                                 speech_blocks = 0
                                 # If audio never paused (continuous video/conversation), skip it!
-                                if not paused_after_speech and dur >= 2.0:
+                                if not paused_after_speech and dur >= 2.4:
                                     continue
                                 if (now - self._last_trigger_ts) < COOLDOWN_SECONDS:
                                     continue
-                                # Require at least ~150ms of actual speech energy (filters clicks/noise)
-                                if blocks_heard < 3 or len(clip_bytes) < SAMPLE_RATE // 2:
+                                # Require at least ~100ms of actual speech energy (picks up soft/fast "Hey Bob")
+                                if blocks_heard < 2 or len(clip_bytes) < int(SAMPLE_RATE * 0.35):
                                     continue
                                 norm_pcm = normalize_pcm16(clip_bytes)
                                 try:

@@ -147,7 +147,7 @@ def transcribe_pcm16(
                 continue
             no_speech = getattr(seg, "no_speech_prob", 0.0)
             avg_lp = getattr(seg, "avg_logprob", 0.0)
-            if no_speech > 0.55 or avg_lp < -1.05:
+            if no_speech > 0.78 or avg_lp < -1.45:
                 continue
             kept.append(txt)
         return " ".join(kept).strip()

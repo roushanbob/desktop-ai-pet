@@ -39,9 +39,9 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 BLOCK_FRAMES = 800  # 50 ms blocks
-SPEECH_RMS_THRESHOLD = 220.0
-MIN_ADAPTIVE_RMS = 160.0
-MAX_ADAPTIVE_RMS = 650.0
+SPEECH_RMS_THRESHOLD = 110.0
+MIN_ADAPTIVE_RMS = 75.0
+MAX_ADAPTIVE_RMS = 520.0
 SILENCE_STOP_SECONDS = 1.5
 MAX_RECORD_SECONDS = 14.0
 WAIT_SPEECH_TIMEOUT = 8.0
@@ -61,9 +61,9 @@ def compute_pcm16_rms(pcm_bytes: bytes) -> float:
 
 def enhance_pcm16_chunk(
     pcm_bytes: bytes,
-    noise_gate_rms: float = 90.0,
-    target_rms: float = 2600.0,
-    max_gain: float = 3.5,
+    noise_gate_rms: float = 35.0,
+    target_rms: float = 3600.0,
+    max_gain: float = 8.0,
 ) -> bytes:
     """Remove DC offset and gently boost quiet speech chunks without clipping."""
     count = len(pcm_bytes) // 2
@@ -83,8 +83,8 @@ def enhance_pcm16_chunk(
     return struct.pack("<" + "h" * count, *boosted)
 
 
-def normalize_pcm16(pcm_bytes: bytes, target_peak: float = 22000.0, max_gain: float = 5.0) -> bytes:
-    """Remove DC offset and normalize quiet recordings so Gemini Flash hears speech clearly."""
+def normalize_pcm16(pcm_bytes: bytes, target_peak: float = 26000.0, max_gain: float = 12.0) -> bytes:
+    """Remove DC offset and normalize quiet recordings so Gemini Flash & Whisper hear soft speech clearly."""
     count = len(pcm_bytes) // 2
     if count <= 0:
         return pcm_bytes
@@ -92,7 +92,7 @@ def normalize_pcm16(pcm_bytes: bytes, target_peak: float = 22000.0, max_gain: fl
     mean = sum(samples) / float(count)
     centered = [s - mean for s in samples]
     peak = max(abs(s) for s in centered)
-    if peak < 120.0:
+    if peak < 45.0:
         return pcm_bytes
     gain = min(max_gain, target_peak / peak)
     if gain <= 1.05:
@@ -237,7 +237,7 @@ class FallbackVoiceManager(QObject):
                     noise_samples.append(rms)
                     if len(noise_samples) == 6:
                         ambient = sorted(noise_samples)[len(noise_samples) // 2]
-                        threshold = max(MIN_ADAPTIVE_RMS, min(MAX_ADAPTIVE_RMS, ambient * 2.2 + 40.0))
+                        threshold = max(MIN_ADAPTIVE_RMS, min(MAX_ADAPTIVE_RMS, ambient * 1.75 + 28.0))
 
                 if rms >= threshold:
                     heard_speech = True

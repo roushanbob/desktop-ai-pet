@@ -417,14 +417,6 @@ class PetWindow(QWidget):
                 self.move(self._pre_ghost_pos)
                 self._pre_ghost_pos = None
 
-    def enterEvent(self, event) -> None:  # noqa: N802
-        self._sprite_canvas.hovered = True
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802
-        self._sprite_canvas.hovered = False
-        super().leaveEvent(event)
-
     def _enter_sleep(self) -> None:
         if self._core_state == "idle":
             self._is_sleeping = True
@@ -530,5 +522,6 @@ class PetWindow(QWidget):
         self._hide_btn.raise_()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
+        self._sprite_canvas.hovered = False
         super().leaveEvent(event)
         self._hide_btn_timer.start()

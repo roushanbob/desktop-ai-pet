@@ -61,7 +61,6 @@ from src.config import (
 )
 from src.gemini_live import GeminiLiveManager, GeminiTextClient
 from src.voice_fallback import FallbackVoiceManager
-import threading
 from src import pc_ai_planner, pc_control
 from src.voice_typing import (
     DICTATION_MODES,
@@ -658,6 +657,9 @@ class SettingsDialog(QDialog):
         self._scope.currentIndexChanged.connect(lambda i: detail.setText(tips[i]))
         detail.setText(tips[self._scope.currentIndex()])
         layout.addWidget(detail)
+        self._review_before_sharing = QCheckBox("Show preview popup before sharing screen (off = instant direct vision)")
+        self._review_before_sharing.setChecked(settings.review_before_sharing)
+        layout.addWidget(self._review_before_sharing)
         self._redact = QCheckBox("Mask sensitive text locally before preview")
         self._redact.setChecked(settings.auto_redact)
         layout.addWidget(self._redact)
@@ -986,6 +988,7 @@ class SettingsDialog(QDialog):
             prefer_fallback_voice=self._prefer_fallback.isChecked(),
             include_screen_default=False,
             screen_mode=self._scope.currentText(),
+            review_before_sharing=self._review_before_sharing.isChecked(),
             auto_redact=self._redact.isChecked(),
             blocked_apps=self._blocked.toPlainText(),
             privacy_locked=self._settings.privacy_locked,
@@ -1355,7 +1358,7 @@ class DesktopPetApp(QObject):
             self._overlay.add_point(x, y)
 
     def _review(self, points=None, voice=False):
-        """Capture screen through privacy review and consent gate."""
+        """Capture screen directly (zero popup) unless review_before_sharing is enabled."""
         if self._locked or self._reviewing or self._settings_open or self._settings.screen_mode == "Privacy Mode":
             self._pet.show_bubble("Screen sharing unavailable")
             return None
@@ -1365,7 +1368,9 @@ class DesktopPetApp(QObject):
             self._chat.hide()
             QApplication.processEvents()
         try:
-            return request_image(self, points, voice)
+            if self._settings.review_before_sharing:
+                return request_image(self, points, voice)
+            return capture_direct_screen(points)
         except Exception as exc:
             logger.warning("Screen capture failed: %s", exc)
             self._pet.show_bubble(str(exc) if isinstance(exc, privacy.Denied) else "Screen capture failed")
@@ -1632,8 +1637,8 @@ class DesktopPetApp(QObject):
         self._update_privacy()
         self._wake.pause()
         self._chat.set_voice_active(True)
-        self._pet.show_bubble("Highlight dekha — bolo!", 2200)
-        hint = "The user underlined/highlighted something in neon cyan on their screen (2x closeup attached). Explain or answer about what they underlined."
+        self._pet.show_bubble("Screen dekha — bata raha hu!", 2200)
+        hint = "The user just underlined/highlighted something in neon cyan on their screen. Immediately explain or answer about what they underlined in a short, clear spoken reply right now."
         if self._settings.prefer_fallback_voice:
             self._fallback_voice.start_turn(bundle=bundle, prompt_hint=hint)
         else:

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+import urllib.request
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -652,7 +653,6 @@ def _resolve_youtube_first_video_url(query: str) -> str:
     q = urllib.parse.quote_plus(query)
     search_url = f"https://www.youtube.com/results?search_query={q}"
     try:
-        import urllib.request
         req = urllib.request.Request(
             search_url,
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},

@@ -64,6 +64,7 @@ class AppSettings:
     prefer_fallback_voice: bool = False
     include_screen_default: bool = False
     screen_mode: str = "Balanced"
+    review_before_sharing: bool = False
     auto_redact: bool = True
     blocked_apps: str = DEFAULT_BLOCK
     privacy_locked: bool = False

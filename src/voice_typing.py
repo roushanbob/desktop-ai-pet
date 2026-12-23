@@ -309,7 +309,7 @@ class VoiceTypingManager(QObject):
                     noise_samples.append(rms)
                     if len(noise_samples) == 6:
                         ambient = sorted(noise_samples)[len(noise_samples) // 2]
-                        threshold = max(MIN_ADAPTIVE_RMS, min(MAX_ADAPTIVE_RMS, ambient * 2.2 + 40.0))
+                        threshold = max(MIN_ADAPTIVE_RMS, min(MAX_ADAPTIVE_RMS, ambient * 1.75 + 28.0))
 
                 if rms >= threshold:
                     heard_speech = True

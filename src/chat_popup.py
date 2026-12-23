@@ -97,7 +97,8 @@ class _MessageBubble(QFrame):
                 }
                 """
             )
-            hdr = QLabel(f"{html.escape(sender)} · {ts}", self)
+            hdr = QLabel(f"{sender} · {ts}", self)
+            hdr.setTextFormat(Qt.TextFormat.PlainText)
             hdr.setStyleSheet("color: #A5B4FC; font-size: 10.5px; font-weight: 600; background: transparent;")
             lay.addWidget(hdr)
 
@@ -118,7 +119,8 @@ class _MessageBubble(QFrame):
                 }
                 """
             )
-            self._body = QLabel(html.escape(text), self)
+            self._body = QLabel(text, self)
+            self._body.setTextFormat(Qt.TextFormat.PlainText)
             self._body.setWordWrap(True)
             self._body.setStyleSheet("color: #A1A6B2; font-size: 11px; background: transparent;")
             lay.addWidget(self._body)
