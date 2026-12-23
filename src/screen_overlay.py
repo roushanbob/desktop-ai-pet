@@ -329,7 +329,8 @@ def parse_shortcut_combo(combo: str) -> Optional[Tuple[frozenset, str]]:
 
 def _pynput_key_name(key, keyboard_mod) -> str:
     """Normalize a pynput key event to lowercase key name ('a'..'z', '0'..'9', 'space', 'f1'..'f12')."""
-    if key == keyboard_mod.Key.space:
+    space_key = getattr(getattr(keyboard_mod, "Key", None), "space", None)
+    if space_key is not None and key == space_key:
         return "space"
     vk = getattr(key, "vk", None)
     if isinstance(vk, int):
@@ -413,9 +414,10 @@ class GlobalShiftDragHook(QObject):
             return False
 
         modifiers = set()
-        ctrl = {keyboard.Key.ctrl, keyboard.Key.ctrl_l, keyboard.Key.ctrl_r}
-        shift = {keyboard.Key.shift, keyboard.Key.shift_l, keyboard.Key.shift_r}
-        alt = {keyboard.Key.alt, keyboard.Key.alt_l, keyboard.Key.alt_r, keyboard.Key.alt_gr}
+        key_enum = getattr(keyboard, "Key", None)
+        ctrl = {k for k in (getattr(key_enum, "ctrl", None), getattr(key_enum, "ctrl_l", None), getattr(key_enum, "ctrl_r", None)) if k is not None}
+        shift = {k for k in (getattr(key_enum, "shift", None), getattr(key_enum, "shift_l", None), getattr(key_enum, "shift_r", None)) if k is not None}
+        alt = {k for k in (getattr(key_enum, "alt", None), getattr(key_enum, "alt_l", None), getattr(key_enum, "alt_r", None), getattr(key_enum, "alt_gr", None)) if k is not None}
 
         last_fire: dict[str, float] = {}
 

@@ -1,4 +1,5 @@
 from datetime import datetime, date, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 import time
@@ -187,7 +188,7 @@ def test_all_pages_and_switch(ui):
     updated=dialog.build_updated_settings()
     pet._apply_profile(updated)
     assert pet._pet.skin=="Panda" and pet._coach_timer.isActive()
-    assert pet._pet._sprite_canvas._movie.fileName()==str(skins.path("Panda","idle"))
+    assert Path(pet._pet._sprite_canvas._movie.fileName()) == skins.path("Panda", "idle")
     assert c.STYLES["Teacher"] in pet._fallback_voice._settings.build_system_instruction()
 
 

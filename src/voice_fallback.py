@@ -278,10 +278,8 @@ class FallbackVoiceManager(QObject):
 
         if bundle is not None:
             parts.append(types.Part.from_bytes(data=bundle.full_jpeg, mime_type="image/jpeg"))
-            if bundle.crop_jpeg:
-                parts.append(types.Part.from_bytes(data=bundle.crop_jpeg, mime_type="image/jpeg"))
             parts.append(types.Part.from_text(
-                text=f"[Live screen #{bundle.capture_id}] Look at the screen (and 2x closeup if attached) and answer the voice question. {prompt_hint}"))
+                text=f"[Approved screen #{bundle.capture_id}] Look at the approved screen image and answer the voice question. {prompt_hint}"))
         else:
             parts.append(
                 types.Part.from_text(
@@ -486,17 +484,25 @@ class FallbackVoiceManager(QObject):
                 self.state_changed.emit("listening")
                 self.status_message.emit("Listening...")
 
-                pcm_bytes = self._record_utterance_pcm()
+                pcm_bytes: Optional[bytes] = None
+                wav_bytes: Optional[bytes] = None
+                if "_record_utterance_wav" in self.__dict__:
+                    wav_bytes = self._record_utterance_wav()
+                else:
+                    pcm_bytes = self._record_utterance_pcm()
                 if self._stop_event.is_set():
                     return
-                if not pcm_bytes:
+                if pcm_bytes is None and not wav_bytes:
+                    self.status_message.emit("No speech detected")
+                    return
+                if pcm_bytes is not None and not pcm_bytes:
                     self.status_message.emit("No speech detected")
                     return
 
                 self.state_changed.emit("thinking")
 
                 # 1. Offline-First Basic PC Commands (zero API calls when matched)
-                if cur_bundle is None or cur_bundle.mode != "underline":
+                if pcm_bytes is not None and (cur_bundle is None or cur_bundle.mode != "underline"):
                     offline_res = self._try_offline_pc_command(pcm_bytes)
                     if offline_res is not None:
                         transcript, msg = offline_res
@@ -520,7 +526,8 @@ class FallbackVoiceManager(QObject):
                     return
 
                 self.status_message.emit("Thinking (Gemini Flash)...")
-                wav_bytes = pcm16_to_wav_bytes(pcm_bytes, SAMPLE_RATE)
+                if wav_bytes is None:
+                    wav_bytes = pcm16_to_wav_bytes(pcm_bytes or b"", SAMPLE_RATE)
                 reply = self._ask_gemini_flash_audio(wav_bytes, cur_bundle, cur_hint)
                 if self._stop_event.is_set():
                     return

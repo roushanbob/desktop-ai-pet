@@ -28,7 +28,7 @@ def start_measurement(action, seconds=60):
         timer.deleteLater()
         action.setText(title)
         action.setEnabled(True)
-        pct = (time.process_time() - cpu) * 100 / elapsed
+        pct = (time.process_time() - cpu) * 100 / max(elapsed, 1e-6)
         mean = sum(samples) / len(samples) / 2**20
         peak = max(samples) / 2**20
         report = dict(system=platform.system(), seconds=round(elapsed, 2),
@@ -36,6 +36,7 @@ def start_measurement(action, seconds=60):
                       max_sampled_rss_mib=round(peak, 2), samples=len(samples))
         try:
             path = get_settings_path().with_name("last-benchmark.json")
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(report, indent=2), encoding="utf-8")
             status = f"Saved to {path}"
         except OSError:

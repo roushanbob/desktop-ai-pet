@@ -166,16 +166,12 @@ class GeminiTextClient:
                 user_parts.append(
                     types.Part.from_bytes(data=capture.full_jpeg, mime_type="image/jpeg")
                 )
-                if capture.crop_jpeg:
-                    user_parts.append(
-                        types.Part.from_bytes(data=capture.crop_jpeg, mime_type="image/jpeg")
-                    )
                 kind_note = (
-                    "The user underlined/highlighted an area in neon cyan (2x closeup attached)."
-                    if capture.mode == "underline"
-                    else "Red ring shows the user's cursor (2x closeup attached)."
+                    "The user shared a highlighted screen area."
+                    if capture.mode in ("underline", "area")
+                    else "The user shared an approved screen view."
                 )
-                prompt_text = f"[Live screen #{capture.capture_id}. {kind_note}]\n{prompt}"
+                prompt_text = f"[Approved screen #{capture.capture_id}. {kind_note}]\n{prompt}"
             else:
                 prompt_text = prompt
 
@@ -592,10 +588,6 @@ class GeminiLiveManager(QObject):
                             await session.send_realtime_input(
                                 video=types.Blob(data=bundle.full_jpeg, mime_type="image/jpeg")
                             )
-                            if bundle.crop_jpeg and not self._stop_event.is_set():
-                                await session.send_realtime_input(
-                                    video=types.Blob(data=bundle.crop_jpeg, mime_type="image/jpeg")
-                                )
                             if not self._stop_event.is_set():
                                 await session.send_realtime_input(
                                     text=f"[Live screen #{bundle.capture_id}] {hint}")

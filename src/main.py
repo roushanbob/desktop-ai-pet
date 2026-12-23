@@ -1355,21 +1355,23 @@ class DesktopPetApp(QObject):
             self._overlay.add_point(x, y)
 
     def _review(self, points=None, voice=False):
-        """Directly capture screen + cursor (or Shift+Drag underline) with zero preview/upload popup."""
-        if self._locked or self._settings_open or self._settings.screen_mode == "Privacy Mode":
+        """Capture screen through privacy review and consent gate."""
+        if self._locked or self._reviewing or self._settings_open or self._settings.screen_mode == "Privacy Mode":
             self._pet.show_bubble("Screen sharing unavailable")
             return None
+        self._reviewing = True
         visible = self._chat.isVisible()
         if visible:
             self._chat.hide()
             QApplication.processEvents()
         try:
-            return capture_direct_screen(points)
+            return request_image(self, points, voice)
         except Exception as exc:
-            logger.warning("Direct screen capture failed: %s", exc)
-            self._pet.show_bubble("Screen capture failed")
+            logger.warning("Screen capture failed: %s", exc)
+            self._pet.show_bubble(str(exc) if isinstance(exc, privacy.Denied) else "Screen capture failed")
             return None
         finally:
+            self._reviewing = False
             if visible:
                 self._chat.show()
 
@@ -1405,17 +1407,10 @@ class DesktopPetApp(QObject):
         play_audio_cue("cue_wake.wav", self._settings.sound_cues_enabled)
         self._wake.pause()
         self._chat.set_voice_active(True)
-        bundle = None
-        hint = ""
-        if self._settings.screen_mode != "Privacy Mode":
-            bundle = self._review(voice=True)
-            if bundle is not None:
-                self._voice_image = True
-                hint = "You can see the user's live screen with a red ring around their cursor. Listen and answer naturally."
         if self._settings.prefer_fallback_voice or not has_api:
-            self._fallback_voice.start_turn(bundle=bundle, prompt_hint=hint)
+            self._fallback_voice.start_turn()
         else:
-            self._live.start_session(initial_bundle=bundle, initial_prompt=hint)
+            self._live.start_session()
         self._update_privacy()
 
     def toggle_voice_typing(self) -> None:
