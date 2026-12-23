@@ -63,12 +63,14 @@ ALLOWED action kinds & target formats (NEVER invent other kinds or shell command
 - "play_music": song/artist query to play on Spotify or YouTube
 - "search_youtube": query to search on YouTube
 - "search_web": query to search on Google
-- "volume": "up" | "down" | "mute"
+- "volume": "up" | "down" | "mute" | "unmute" | "0".."100"
 - "media": "play_pause" | "next" | "prev"
 - "brightness": "up" | "down" | "5".."100" (percentage string)
 - "wifi": "on" | "off" | "settings"
 - "bluetooth": "on" | "off" | "settings"
-- "window": "minimize" | "maximize" | "close"
+- "window": "minimize" | "maximize" | "close" (or "minimize|<app>", "maximize|<app>", "close|<app>" to target a specific open window)
+- "focus_app": open app name to bring to front (e.g. "whatsapp", "chrome", "vscode")
+- "list_windows": "" (list currently open apps/windows)
 - "hotkey": "new_tab" | "close_tab" | "reopen_tab" | "next_tab" | "prev_tab" | "switch_window" | "show_desktop" | "refresh" | "copy" | "paste" | "save" | "undo" | "select_all" | "task_view"
 - "timer": "<seconds>" or "<seconds>|<label>" (e.g. "300|chai")
 - "find_file": filename keyword to find and open from user folders (e.g. "resume")
@@ -83,6 +85,7 @@ ALLOWED action kinds & target formats (NEVER invent other kinds or shell command
 Rules:
 - If the user asks a knowledge question ("what is...", "explain...", "how to...", "write code..."), ALWAYS return {"mode": "chat", "actions": [], "reply": ""}.
 - Only return "actions" when the user clearly wants an action performed on their PC (including implicit comfort requests like "screen aankhon mein chubh rahi hai" -> brightness down, or mood setups like "padhai ka mood banao" -> play_youtube study lofi + brightness 70).
+- Whenever the user asks to PLAY a song, music, or video (e.g. "Honey Singh ka song chalao", "gaana bajao", "play Kesariya"), ALWAYS use "play_youtube" so the top video starts playing directly (use "search_youtube" ONLY when the user explicitly asks to search without playing).
 - Output ONLY raw JSON. No markdown fences, no commentary.
 """
 
@@ -97,7 +100,7 @@ class AIPlanResult:
 def looks_like_possible_pc_intent(text: str) -> bool:
     """Fast local pre-filter to avoid calling the AI planner on pure Q&A prompts."""
     cleaned = pc_control._clean(text)
-    if not cleaned or len(cleaned) > 220:
+    if pc_control.pc_plus.blocked(text) or not cleaned or len(cleaned) > 220:
         return False
     low = cleaned.lower().strip()
     # Explicit knowledge/coding question prefixes -> straight to normal chat
@@ -175,9 +178,11 @@ def plan_pc_actions(
         )
         with compat.client_for(api_key, timeout=10000) as client:
             def _request(model_name: str) -> str:
+                live_ctx = pc_control.get_live_pc_context()
+                prompt_body = f"Live PC state: {live_ctx}\nUser request: {user_text.strip()}" if live_ctx else f"User request: {user_text.strip()}"
                 resp = client.models.generate_content(
                     model=model_name,
-                    contents=[f"User request: {user_text.strip()}"],
+                    contents=[prompt_body],
                     config=cfg,
                 )
                 return (getattr(resp, "text", None) or "").strip()

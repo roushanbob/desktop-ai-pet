@@ -50,6 +50,13 @@ class AppSettings:
     live_model: str = "Auto"
     text_model: str = "Auto"
     voice_name: str = "Kore"
+    audio_mode: str = "Auto"
+    mic_name: str = ""
+    mic_sensitivity: int = 100
+    mic_floor: int = 55
+    speaker_eq: str = "Clear"
+    voice_volume: int = 100
+    voice_speed: int = 100
     language: str = "Hinglish (Hindi + English)"
     pet_size: int = 148
     wake_word_enabled: bool = False
@@ -92,10 +99,12 @@ class AppSettings:
     tasks: list = field(default_factory=list)
     recap: str = ""
     pc_control_enabled: bool = True
+    pc_routines: str = ""
     voice_typing_enabled: bool = True
     voice_typing_script: str = "Auto (Hinglish)"
     voice_typing_mode: str = "Clean (Smart)"
     voice_typing_continuous: bool = True
+    voice_typing_hold: bool = False
     barge_in_enabled: bool = True
     offline_voice_commands_enabled: bool = True
     shortcut_voice_typing: str = "Ctrl+Shift+Space"

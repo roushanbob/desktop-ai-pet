@@ -358,6 +358,9 @@ class GlobalShiftDragHook(QObject):
 
     emergency = Signal()
     voice_typing_triggered = Signal()
+    typing_released = Signal()
+    typing_cancel = Signal()
+    typing_click = Signal(int,int)
     toggle_pet_triggered = Signal()
     toggle_voice_triggered = Signal()
     custom_shortcut_triggered = Signal(str)
@@ -428,7 +431,15 @@ class GlobalShiftDragHook(QObject):
                 return True
             return False
 
+        typing_key = None
+
         def on_key_press(key):
+            nonlocal typing_key
+            if key == getattr(key_enum,"esc",None):
+                self.typing_cancel.emit()
+                return
+            if typing_key is not None and _pynput_key_name(key, keyboard)==typing_key:
+                return
             if key in ctrl | shift | alt:
                 modifiers.add(key)
             if key in shift:
@@ -452,7 +463,8 @@ class GlobalShiftDragHook(QObject):
                     active_fs = frozenset(active_mods)
                     if bmap.get("privacy_lock") == (active_fs, kname) and _can_fire("privacy_lock"):
                         self.emergency.emit()
-                    elif bmap.get("voice_typing") == (active_fs, kname) and _can_fire("voice_typing"):
+                    elif bmap.get("voice_typing") == (active_fs, kname):
+                        typing_key = kname
                         self.voice_typing_triggered.emit()
                     elif bmap.get("toggle_pet") == (active_fs, kname) and _can_fire("toggle_pet"):
                         self.toggle_pet_triggered.emit()
@@ -465,12 +477,18 @@ class GlobalShiftDragHook(QObject):
                                 break
 
         def on_key_release(key):
+            nonlocal typing_key
+            if typing_key is not None and _pynput_key_name(key,keyboard)==typing_key:
+                typing_key = None
+                self.typing_released.emit()
             modifiers.discard(key)
             if key in shift:
                 with self._lock:
                     self._shift_down = False
 
         def on_click(x, y, button, pressed):
+            if pressed:
+                self.typing_click.emit(int(x),int(y))
             if button != mouse.Button.left:
                 return
             ix, iy = int(x), int(y)

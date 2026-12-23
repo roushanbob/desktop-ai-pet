@@ -53,6 +53,7 @@ jobs:
             --hidden-import=ctranslate2 `
             --hidden-import=onnxruntime `
             --hidden-import=openwakeword `
+            --collect-all=av `
             --collect-all=faster_whisper `
             --collect-all=ctranslate2 `
             --collect-all=rapidocr `

@@ -57,6 +57,42 @@ def test_non_commands_and_unsafe_requests_ignored(text):
     assert pc_control.parse_pc_command(text) is None
 
 
+def test_pc_screenshot_checks_privacy_before_writing(tmp_path, monkeypatch):
+    from PIL import Image
+    from src import config, privacy
+
+    settings = config.AppSettings(screen_mode="Privacy Mode")
+    monkeypatch.setattr(config, "load_settings", lambda: settings)
+    monkeypatch.setattr(pc_control, "_resolve_screenshots_dir", lambda: tmp_path)
+    monkeypatch.setattr(privacy, "capture", lambda *_: pytest.fail("capture must stay blocked"))
+    ok, message = pc_control._take_screenshot()
+    assert not ok and "disabled" in message
+    assert not list(tmp_path.iterdir())
+
+    settings.screen_mode = "Balanced"
+    def denied(*_):
+        raise privacy.Denied("A blocked app overlaps this area.")
+    monkeypatch.setattr(privacy, "capture", denied)
+    ok, message = pc_control._take_screenshot()
+    assert not ok and "blocked app" in message
+    assert not list(tmp_path.iterdir())
+
+    calls = []
+    def capture(kind, points, rules):
+        calls.append(kind)
+        return Image.new("RGB", (4, 4))
+    monkeypatch.setattr(privacy, "capture", capture)
+    ok, message = pc_control._take_screenshot()
+    assert ok and "Screenshot saved" in message
+    assert calls == ["window"]
+    settings.screen_mode = "Selected Area Only"
+    assert pc_control._take_screenshot()[0] is False
+    settings.screen_mode = "Full Screen"
+    assert pc_control._take_screenshot()[0] is True
+    assert calls[-1] == "screen"
+    assert len(list(tmp_path.glob("PetScreenshot_*.png"))) == 2
+
+
 def test_execute_system_status_runs_cleanly():
     pytest.importorskip("psutil")
     action = pc_control.PCAction("status", "", "Check status")

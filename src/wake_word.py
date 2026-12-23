@@ -361,15 +361,17 @@ class WakeWordListener(QObject):
                 continue
 
             try:
+                from src.audio_quality import Cleaner,microphone
+                settings=self._settings_provider() if self._settings_provider else None
+                cleaner=Cleaner(settings)
                 with sd.RawInputStream(
+                    device=microphone(settings),
                     samplerate=SAMPLE_RATE,
                     channels=1,
                     dtype="int16",
                     blocksize=block_frames,
                 ) as stream:
                     chunks: list[bytes] = []
-                    noise_samples: list[float] = []
-                    threshold = 120.0
                     heard = False
                     speech_blocks = 0
                     speech_start = 0.0
@@ -377,17 +379,9 @@ class WakeWordListener(QObject):
 
                     while not self._stop_event.is_set() and not self._paused_event.is_set():
                         data, _overflow = stream.read(block_frames)
-                        raw = bytes(data)
-                        rms = compute_pcm16_rms(raw)
+                        raw = cleaner.process(bytes(data))
                         now = time.monotonic()
-
-                        if not heard and len(noise_samples) < 8:
-                            noise_samples.append(rms)
-                            if len(noise_samples) == 8:
-                                ambient = sorted(noise_samples)[len(noise_samples) // 2]
-                                threshold = max(95.0, min(550.0, ambient * 2.0 + 45.0))
-
-                        if rms >= threshold:
+                        if cleaner.active:
                             if not heard:
                                 heard = True
                                 speech_start = now
@@ -481,7 +475,11 @@ class WakeWordListener(QObject):
                 continue
 
             try:
+                from src.audio_quality import Cleaner,microphone
+                settings=self._settings_provider() if self._settings_provider else None
+                cleaner=Cleaner(settings)
                 with sd.InputStream(
+                    device=microphone(settings),
                     samplerate=SAMPLE_RATE,
                     channels=1,
                     dtype="int16",
@@ -489,7 +487,7 @@ class WakeWordListener(QObject):
                 ) as stream:
                     while not self._stop_event.is_set() and not self._paused_event.is_set():
                         data, _overflowed = stream.read(CHUNK_SAMPLES)
-                        audio_int16 = np.squeeze(data, axis=1)
+                        audio_int16 = np.frombuffer(cleaner.process(data.tobytes()),dtype=np.int16).copy()
                         predictions = oww_model.predict(audio_int16)
 
                         now = time.monotonic()

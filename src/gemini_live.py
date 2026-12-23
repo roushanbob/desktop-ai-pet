@@ -241,6 +241,7 @@ class GeminiLiveManager(QObject):
         self._exhausted_models: Dict[str, float] = {}
 
         self._out_media_queue: Optional[asyncio.Queue] = None
+        self._play_generation = 0
         self._playback_queue: "queue.Queue[bytes]" = queue.Queue(maxsize=250)
         self._pending_initial_bundle: Optional[CaptureBundle] = None
         self._pending_initial_prompt: str = ""
@@ -337,6 +338,7 @@ class GeminiLiveManager(QObject):
                 self.error_occurred.emit("Voice session closed. Please select the image again.")
 
     def _drain_playback(self) -> None:
+        self._play_generation += 1
         self._speaker_active_until = 0.0
         while True:
             try:
@@ -457,13 +459,17 @@ class GeminiLiveManager(QObject):
             self.error_occurred.emit(f"Missing dependency for Live voice: {exc.name}")
             return
 
+        from src.audio_quality import Cleaner, Echo, Speaker, Tempo, microphone
+        echo=Echo()
+        cleaner=Cleaner(self._settings,echo)
+        device=microphone(self._settings)
         client = compat.client_for(self._settings.effective_api_key())
 
         handle = self._get_valid_resumption_handle()
         live_config = compat.live_config(self._settings, handle)
 
         self._out_media_queue = asyncio.Queue()
-        mic_async_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=40)
+        mic_async_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=10)
         media_idle_event = asyncio.Event()
         media_idle_event.set()
         loop = asyncio.get_running_loop()
@@ -501,57 +507,54 @@ class GeminiLiveManager(QObject):
                         dtype="int16",
                         blocksize=SPK_CHUNK_FRAMES,
                     ) as out_stream:
+                        generation=self._play_generation
+                        tempo,renderer=Tempo(self._settings),Speaker(self._settings)
+                        fresh=True
                         while not speaker_stop.is_set() and not self._stop_event.is_set():
                             try:
-                                chunk = self._playback_queue.get(timeout=0.08)
-                                if chunk:
-                                    # Keep mic muted for the duration of playback + room echo tail
-                                    est_dur = len(chunk) / float(SPK_SAMPLE_RATE * 2)
-                                    self._speaker_active_until = max(
-                                        self._speaker_active_until,
-                                        time.monotonic() + est_dur + SPEAKER_ECHO_TAIL_SECONDS,
-                                    )
-                                    out_stream.write(chunk)
-                                    self._speaker_active_until = max(
-                                        self._speaker_active_until,
-                                        time.monotonic() + SPEAKER_ECHO_TAIL_SECONDS,
-                                    )
+                                block=self._playback_queue.get(timeout=.09)
                             except queue.Empty:
-                                continue
+                                block=b""
+                            if generation!=self._play_generation:
+                                generation=self._play_generation
+                                tempo,renderer=Tempo(self._settings),Speaker(self._settings)
+                                fresh=True
+                            if fresh and block:
+                                # Small jitter buffer on first packet only.
+                                try:
+                                    block+=self._playback_queue.get(timeout=.055)
+                                except queue.Empty:
+                                    pass
+                            fresh=not block
+                            rendered=tempo.push(block)
+                            for offset in range(0,len(rendered),2400):
+                                if generation!=self._play_generation or speaker_stop.is_set() or self._stop_event.is_set():
+                                    break
+                                chunk=renderer.process(rendered[offset:offset+2400])
+                                self._speaker_active_until=time.monotonic()+.05+SPEAKER_ECHO_TAIL_SECONDS
+                                if cleaner.echo:
+                                    echo.feed(chunk)
+                                out_stream.write(chunk)
                 except Exception:
+                    logger.exception("Live playback error")
                     speaker_stop.set()
 
             speaker_thread = threading.Thread(target=_speaker_worker, name="LiveSpeaker", daemon=True)
 
             def enqueue_mic(chunk):
-                if not mic_async_queue.full():
-                    mic_async_queue.put_nowait(chunk)
+                if mic_async_queue.full():
+                    mic_async_queue.get_nowait()
+                mic_async_queue.put_nowait(chunk)
 
             def _mic_callback(indata, frames, time_info, status):
-                if self._stop_event.is_set():
-                    return
-                raw_bytes = bytes(indata)
-                if self.is_mic_muted_for_echo():
-                    if getattr(self._settings, "barge_in_enabled", True):
-                        if compute_pcm16_rms(raw_bytes) >= BARGE_IN_RMS:
-                            self._barge_in_hits += 1
-                            if self._barge_in_hits >= BARGE_IN_CONSECUTIVE_CHUNKS:
-                                self.interrupt_speech()
-                            else:
-                                return
-                        else:
-                            self._barge_in_hits = 0
-                            return
-                    else:
-                        return
-                else:
-                    self._barge_in_hits = 0
-                try:
-                    loop.call_soon_threadsafe(enqueue_mic, raw_bytes)
-                except Exception:
-                    pass
+                if not self._stop_event.is_set():
+                    try:
+                        loop.call_soon_threadsafe(enqueue_mic,bytes(indata))
+                    except RuntimeError:
+                        pass
 
             mic_stream = sd.RawInputStream(
+                device=device,
                 samplerate=MIC_SAMPLE_RATE,
                 channels=1,
                 dtype="int16",
@@ -560,15 +563,33 @@ class GeminiLiveManager(QObject):
             )
 
             async def _send_mic_loop():
+                from collections import deque
+                lead=deque(maxlen=5)
                 while not self._stop_event.is_set():
                     if speaker_stop.is_set():
                         raise RuntimeError("Audio device failed")
                     await media_idle_event.wait()
                     chunk = await mic_async_queue.get()
-                    if not media_idle_event.is_set() or self.is_mic_muted_for_echo():
+                    if not media_idle_event.is_set():
                         continue
-                    enhanced = enhance_pcm16_chunk(chunk)
-                    if compute_pcm16_rms(enhanced) >= SPEECH_ACTIVITY_RMS:
+                    enhanced=cleaner.process(chunk)
+                    if self.is_mic_muted_for_echo():
+                        if not self._settings.barge_in_enabled:
+                            continue
+                        lead.append(enhanced)
+                        if cleaner.active and compute_pcm16_rms(enhanced)>=BARGE_IN_RMS:
+                            self._barge_in_hits+=1
+                        else:
+                            self._barge_in_hits=0
+                        if self._barge_in_hits<BARGE_IN_CONSECUTIVE_CHUNKS:
+                            continue
+                        self.interrupt_speech()
+                        enhanced=b"".join(lead)
+                        lead.clear()
+                    else:
+                        lead.clear()
+                        self._barge_in_hits=0
+                    if cleaner.active:
                         last_activity_ts[0] = time.monotonic()
                     await session.send_realtime_input(
                         audio=types.Blob(data=enhanced, mime_type="audio/pcm;rate=16000")
@@ -589,8 +610,14 @@ class GeminiLiveManager(QObject):
                                 video=types.Blob(data=bundle.full_jpeg, mime_type="image/jpeg")
                             )
                             if not self._stop_event.is_set():
+                                await asyncio.sleep(0.18)
+                            if not self._stop_event.is_set():
                                 await session.send_realtime_input(
-                                    text=f"[Live screen #{bundle.capture_id}] {hint}")
+                                    text=(
+                                        f"[NEW SCREENSHOT #{bundle.capture_id} — IGNORE ALL PREVIOUS SCREENSHOTS/WINDOWS. "
+                                        f"Answer ONLY from THIS brand-new image #{bundle.capture_id}.] {hint}"
+                                    )
+                                )
                         finally:
                             bundle = None
                             while True:
@@ -658,7 +685,10 @@ class GeminiLiveManager(QObject):
                                     try:
                                         self._playback_queue.put_nowait(inline.data)
                                     except queue.Full:
-                                        pass
+                                        while self._playback_queue.full() and not speaker_stop.is_set() and not self._stop_event.is_set():
+                                            await asyncio.sleep(.01)
+                                        if not speaker_stop.is_set() and not self._stop_event.is_set():
+                                            self._playback_queue.put_nowait(inline.data)
 
                         if getattr(sc, "turn_complete", False):
                             self.reply_completed.emit()

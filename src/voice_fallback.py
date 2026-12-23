@@ -207,12 +207,13 @@ class FallbackVoiceManager(QObject):
 
         chunks: list[bytes] = []
         heard_speech = False
-        noise_samples: list[float] = []
-        threshold = SPEECH_RMS_THRESHOLD
         start_ts = time.monotonic()
         last_speech_ts = start_ts
 
+        from src.audio_quality import Cleaner,microphone
+        cleaner=Cleaner(self._settings)
         with sd.RawInputStream(
+            device=microphone(self._settings),
             samplerate=SAMPLE_RATE,
             channels=1,
             dtype="int16",
@@ -229,17 +230,9 @@ class FallbackVoiceManager(QObject):
 
             while not self._stop_event.is_set():
                 data, _overflow = stream.read(BLOCK_FRAMES)
-                raw = bytes(data)
-                rms = compute_pcm16_rms(raw)
+                raw = cleaner.process(bytes(data))
                 now = time.monotonic()
-
-                if not heard_speech and len(noise_samples) < 6:
-                    noise_samples.append(rms)
-                    if len(noise_samples) == 6:
-                        ambient = sorted(noise_samples)[len(noise_samples) // 2]
-                        threshold = max(MIN_ADAPTIVE_RMS, min(MAX_ADAPTIVE_RMS, ambient * 1.75 + 28.0))
-
-                if rms >= threshold:
+                if cleaner.active:
                     heard_speech = True
                     last_speech_ts = now
 
@@ -259,7 +252,7 @@ class FallbackVoiceManager(QObject):
 
         if not heard_speech or not chunks or self._stop_event.is_set():
             return None
-        return normalize_pcm16(b"".join(chunks))
+        return normalize_pcm16(b"".join(chunks),max_gain=2.)
 
     def _record_utterance_wav(self) -> Optional[bytes]:
         pcm = self._record_utterance_pcm()
@@ -334,32 +327,7 @@ class FallbackVoiceManager(QObject):
             if self._stop_event.is_set():
                 return True
 
-            if sys.platform == "win32":
-                # Play MP3 cleanly on Windows using built-in PresentationCore MediaPlayer (no ffmpeg needed!)
-                safe_mp3 = tmp_mp3.replace("'", "''")
-                ps_script = (
-                    "Add-Type -AssemblyName PresentationCore; "
-                    "$p = New-Object System.Windows.Media.MediaPlayer; "
-                    f"$p.Open([Uri]::new('{safe_mp3}')); "
-                    "$p.Play(); "
-                    "$tries = 0; "
-                    "while (-not $p.NaturalDuration.HasTimeSpan -and $tries -lt 40) { "
-                    "Start-Sleep -Milliseconds 100; $tries++ }; "
-                    "if ($p.NaturalDuration.HasTimeSpan) { "
-                    "$ms = [int]$p.NaturalDuration.TimeSpan.TotalMilliseconds; "
-                    "if ($ms -gt 0) { Start-Sleep -Milliseconds ($ms + 150) } "
-                    "} else { $p.Close(); exit 1 }; "
-                    "$p.Close();"
-                )
-                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                self._tts_proc = subprocess.Popen(
-                    ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
-                    creationflags=creationflags,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                return self._wait_tts_with_barge_in(self._tts_proc)
-            return False
+            return self._render_voice(tmp_mp3)
         except Exception as exc:
             logger.warning("Edge-TTS failed, falling back to Windows SAPI5: %s", exc)
             return False
@@ -371,75 +339,76 @@ class FallbackVoiceManager(QObject):
                 except Exception:
                     pass
 
-    def _wait_tts_with_barge_in(self, proc: subprocess.Popen) -> bool:
-        """Wait for TTS subprocess while listening for loud user barge-in speech."""
-        if not getattr(self._settings, "barge_in_enabled", True):
-            while proc.poll() is None and not self._stop_event.is_set() and not self._interrupted_event.is_set():
-                time.sleep(0.05)
-            return proc.returncode == 0 or self._interrupted_event.is_set()
-
-        try:
-            import sounddevice as sd
-        except ImportError:
-            while proc.poll() is None and not self._stop_event.is_set() and not self._interrupted_event.is_set():
-                time.sleep(0.05)
-            return proc.returncode == 0 or self._interrupted_event.is_set()
-
-        hits = 0
-        try:
-            with sd.RawInputStream(
-                samplerate=SAMPLE_RATE,
-                channels=1,
-                dtype="int16",
-                blocksize=BLOCK_FRAMES,
-            ) as stream:
-                for _ in range(5):
-                    if proc.poll() is not None or self._stop_event.is_set() or self._interrupted_event.is_set():
-                        break
-                    stream.read(BLOCK_FRAMES)
-
-                while proc.poll() is None and not self._stop_event.is_set() and not self._interrupted_event.is_set():
-                    data, _overflow = stream.read(BLOCK_FRAMES)
-                    rms = compute_pcm16_rms(bytes(data))
-                    if rms >= BARGE_IN_RMS:
-                        hits += 1
-                        if hits >= BARGE_IN_CONSECUTIVE_BLOCKS:
-                            self.interrupt_speech()
-                            break
-                    else:
-                        hits = 0
-        except Exception:
-            while proc.poll() is None and not self._stop_event.is_set() and not self._interrupted_event.is_set():
-                time.sleep(0.05)
-
-        if self._interrupted_event.is_set() or self._stop_event.is_set():
-            self._stop_tts_playback()
+    def _render_voice(self,source):
+        import sounddevice as sd
+        import queue
+        from contextlib import ExitStack
+        from src.audio_quality import Cleaner,Echo,Speaker,Tempo,decode,microphone
+        tempo,renderer=Tempo(self._settings),Speaker(self._settings)
+        data=tempo.push(decode(source))+tempo.push()
+        if not data:
+            return False
+        if self._stop_event.is_set() or self._interrupted_event.is_set():
             return True
-        return proc.poll() == 0
+        echo=Echo()
+        captured=queue.Queue(maxsize=5)
+        def listen(raw,*_):
+            try:
+                captured.put_nowait(bytes(raw))
+            except queue.Full:
+                pass
+        with ExitStack() as stack:
+            if self._settings.barge_in_enabled:
+                try:
+                    cleaner=Cleaner(self._settings,echo)
+                    stack.enter_context(sd.RawInputStream(device=microphone(self._settings),
+                        samplerate=16000,channels=1,dtype="int16",blocksize=800,callback=listen))
+                except Exception as exc:
+                    logger.warning("Barge-in unavailable: %s",exc)
+            output=stack.enter_context(sd.RawOutputStream(samplerate=24000,channels=1,
+                dtype="int16",blocksize=1200))
+            hits=0
+            for pos in range(0,len(data),2400):
+                if self._stop_event.is_set() or self._interrupted_event.is_set():
+                    output.abort()
+                    break
+                chunk=renderer.process(data[pos:pos+2400])
+                echo.feed(chunk)
+                output.write(chunk)
+                while not captured.empty():
+                    clean=cleaner.process(captured.get_nowait())
+                    hits=hits+1 if cleaner.active and compute_pcm16_rms(clean)>=BARGE_IN_RMS else 0
+                    if hits>=BARGE_IN_CONSECUTIVE_BLOCKS:
+                        self.interrupt_speech()
+                        break
+        return True
 
     def _try_windows_sapi5(self, text: str) -> bool:
-        if sys.platform != "win32":
+        if sys.platform!="win32":
             return False
-        safe_txt = text.replace("'", "''")
-        ps_script = (
-            "Add-Type -AssemblyName System.Speech; "
-            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            "$s.Rate = 1; "
-            f"$s.Speak('{safe_txt}');"
+        # Render in memory first, so offline voices use the same playback controls.
+        script=(
+            "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; "
+            "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "$m=New-Object System.IO.MemoryStream; $s.SetOutputToWaveStream($m); "
+            "$s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))) ; "
+            "$s.Dispose(); $b=$m.ToArray(); [Console]::OpenStandardOutput().Write($b,0,$b.Length)"
         )
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        import base64
         try:
-            self._tts_proc = subprocess.Popen(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
-                creationflags=creationflags,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            return self._wait_tts_with_barge_in(self._tts_proc)
-        except Exception:
+            proc=self._tts_proc=subprocess.Popen(["powershell.exe","-NoProfile","-NonInteractive",
+                "-Command",script],creationflags=subprocess.CREATE_NO_WINDOW,
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            wav,_=proc.communicate(base64.b64encode(text.encode("utf8")),timeout=25)
+            if self._interrupted_event.is_set() or self._stop_event.is_set():
+                return True
+            return proc.returncode==0 and self._render_voice(io.BytesIO(wav))
+        except Exception as exc:
+            self._stop_tts_playback()
+            logger.warning("Windows voice failed: %s",exc)
             return False
         finally:
-            self._tts_proc = None
+            self._tts_proc=None
 
     def _try_offline_pc_command(self, pcm_bytes: bytes) -> Optional[tuple[str, str]]:
         """Try local faster-whisper STT + whitelisted PC command router (0 API calls)."""
@@ -456,7 +425,7 @@ class FallbackVoiceManager(QObject):
         if not transcript:
             return None
         logger.info("Offline STT heard: %r", transcript)
-        actions = pc_control.parse_pc_commands(transcript)
+        actions = pc_control.parse_pc_commands(transcript, getattr(self._settings,"pc_routines",""))
         if not actions and self._settings.effective_api_key():
             from src import pc_ai_planner
             if pc_ai_planner.looks_like_possible_pc_intent(transcript):
@@ -465,15 +434,10 @@ class FallbackVoiceManager(QObject):
                     actions = plan.actions
         if not actions:
             return None
-        msgs = []
-        for action in actions:
-            if action.needs_confirm:
-                self.confirm_pc_action_requested.emit(transcript, action)
-                msgs.append(f"Please confirm: {action.label}")
-            else:
-                _ok, m_res = pc_control.execute_pc_action(action)
-                msgs.append(m_res)
-        return transcript, " • ".join(msgs)
+        if len(actions)==1 and actions[0].kind in ("quick_math","time_date","status"):
+            return transcript, pc_control.execute_pc_action(actions[0])[1]
+        self.confirm_pc_action_requested.emit(transcript, actions)
+        return transcript, "Command received. Check the pet for results."
 
     def _run_turn(self, bundle: Optional[CaptureBundle], prompt_hint: str) -> None:
         try:

@@ -126,7 +126,7 @@ def transcribe_pcm16(
         if audio.size < 3200:  # < 0.2s
             return ""
         kwargs = {
-            "beam_size": 1,
+            "beam_size": 3 if audio.size >= 12000 else 1,
             "best_of": 1,
             "temperature": 0.0,
             "vad_filter": False,

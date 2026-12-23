@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from src import pc_plus
 import datetime as dt
 import difflib
 import json
@@ -11,6 +12,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -208,11 +210,16 @@ def _clean(text: str) -> str:
 
 def parse_pc_command(text: str) -> Optional[PCAction]:
     """Parse a Hinglish or English PC control command into a safe PCAction, or None."""
-    raw = _clean(text)
+    if pc_plus.blocked(text):
+        return None
+    raw = pc_plus.normalize(_clean(text))
     if not raw or len(raw) > 160:
         return None
     low = raw.lower().strip(" .!?")
 
+    extra = pc_plus.extra(raw)
+    if extra:
+        return extra
     # Explicit slash commands
     if low.startswith("/"):
         parts = raw[1:].strip().split(None, 1)
@@ -343,10 +350,24 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
     ):
         return PCAction("status", "", "Check battery & system status")
 
-    # 7. Window management
-    if re.search(r"\b(minimize|minimise)\s+(?:this\s+|current\s+|active\s+)?window\b", low) or low in ("window minimize karo", "minimize karo"):
+    # 7. Window management & app switching (never targets DesktopPetAI itself)
+    if re.search(r"\b(kya\s+kya\s+khula|open\s+windows|running\s+apps|list\s+windows)\b", low):
+        return PCAction("list_windows", "", "List open windows")
+    m_focus = re.match(r"^(?:switch\s+to|focus|go\s+to|bring)\s+(.+?)(?:\s+to\s+front|\s+window)?$", low)
+    if not m_focus:
+        m_focus = re.match(r"^(.+?)\s+(?:par\s+jao|pe\s+jao|samne\s+lao|ko\s+samne\s+lao)$", low)
+    if m_focus:
+        f_app = re.sub(r"\b(?:the|karo|kar do|please|bhai|yaar|ko|app)\b", "", m_focus.group(1)).strip()
+        if f_app and f_app not in ("window", "tab", "next", "previous", "desktop"):
+            return PCAction("focus_app", f_app, f"Switch to {f_app.title()}")
+    m_min_app = re.match(r"^(?:minimize|minimise)\s+(.+)$", low)
+    if m_min_app:
+        t_app = re.sub(r"\b(?:the|karo|kar do|please|bhai|yaar|ko|app)\b", "", m_min_app.group(1)).strip()
+        if t_app and t_app not in ("window", "this", "current", "active", "karo", "it"):
+            return PCAction("window", f"minimize|{t_app}", f"Minimize {t_app.title()}")
+    if re.search(r"\b(minimize|minimise)\s+(?:this\s+|current\s+|active\s+)?window\b", low) or low in ("window minimize karo", "minimize karo", "minimize", "chhota karo"):
         return PCAction("window", "minimize", "Minimize active window")
-    if re.search(r"\b(maximize|maximise)\s+(?:this\s+|current\s+|active\s+)?window\b", low) or low in ("window maximize karo", "maximize karo"):
+    if re.search(r"\b(maximize|maximise)\s+(?:this\s+|current\s+|active\s+)?window\b", low) or low in ("window maximize karo", "maximize karo", "maximize", "bada karo"):
         return PCAction("window", "maximize", "Maximize active window")
     if re.search(r"\bclose\s+(?:this\s+|current\s+|active\s+)?window\b", low) or low in ("window band karo", "close window"):
         return PCAction("window", "close", "Close active window", needs_confirm=True)
@@ -492,7 +513,7 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
                 return action
 
     # Layer 3: Check self-learned offline cache (0 API)
-    learned = lookup_learned_command(text)
+    learned = lookup_learned_command(raw)
     if learned:
         return learned[0]
 
@@ -655,16 +676,67 @@ def _resolve_youtube_first_video_url(query: str) -> str:
     try:
         req = urllib.request.Request(
             search_url,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                ),
+                "Accept-Language": "en-US,en;q=0.9",
+                "Cookie": "CONSENT=YES+cb; SOCS=CAI",
+            },
         )
-        with urllib.request.urlopen(req, timeout=4.0) as resp:
-            html = resp.read(350000).decode("utf-8", errors="ignore")
-        m = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', html)
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            html = resp.read(1800000).decode("utf-8", errors="ignore")
+        m = re.search(r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"', html)
+        if not m:
+            m = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', html)
         if m:
-            return f"https://www.youtube.com/watch?v={m.group(1)}"
+            return f"https://www.youtube.com/watch?v={m.group(1)}&autoplay=1"
     except Exception:
         pass
     return search_url
+
+
+def _try_search_open_youtube_app(query: str) -> bool:
+    """If a standalone YouTube app/PWA window is already open on Windows, focus its search bar (/) and search."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import win32gui
+        target_hwnd = 0
+
+        def _enum_cb(hwnd, _):
+            nonlocal target_hwnd
+            if target_hwnd or not win32gui.IsWindowVisible(hwnd):
+                return
+            title = (win32gui.GetWindowText(hwnd) or "").strip()
+            low = title.lower()
+            if "youtube" in low and "google chrome" not in low and "microsoft edge" not in low:
+                target_hwnd = hwnd
+
+        win32gui.EnumWindows(_enum_cb, None)
+        if not target_hwnd:
+            return False
+        win32gui.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+        win32gui.SetForegroundWindow(target_hwnd)
+        time.sleep(0.25)
+        # Press '/' (VK_OEM_2 = 0xBF) to jump directly into YouTube's search bar
+        _tap_vk(0xBF)
+        time.sleep(0.15)
+        user32 = ctypes.windll.user32
+        user32.keybd_event(0x11, 0, 0, 0)
+        user32.keybd_event(ord("A"), 0, 0, 0)
+        user32.keybd_event(ord("A"), 0, 0x0002, 0)
+        user32.keybd_event(0x11, 0, 0x0002, 0)
+        time.sleep(0.08)
+        from src.voice_typing import paste_text_at_cursor
+        if not paste_text_at_cursor(query):
+            return False
+        time.sleep(0.12)
+        _tap_vk(0x0D)  # VK_RETURN
+        return True
+    except Exception:
+        return False
 
 
 def _set_windows_brightness(mode: str) -> Tuple[bool, str]:
@@ -674,7 +746,7 @@ def _set_windows_brightness(mode: str) -> Tuple[bool, str]:
         val = max(5, min(100, int(mode)))
         ps = (
             f"$m = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction Stop; "
-            f"$m.WmiSetBrightness(1, {val}); Write-Output {val}"
+            f"$m.WmiSetBrightness(1, {val}); $expected = {val}"
         )
     else:
         delta = 20 if mode == "up" else -20
@@ -682,8 +754,12 @@ def _set_windows_brightness(mode: str) -> Tuple[bool, str]:
             "$cur = (Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness -ErrorAction Stop).CurrentBrightness; "
             f"$nxt = [Math]::Max(5, [Math]::Min(100, [int]$cur + ({delta}))); "
             "$m = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction Stop; "
-            "$m.WmiSetBrightness(1, $nxt); Write-Output $nxt"
+            "$m.WmiSetBrightness(1, $nxt); $expected = $nxt"
         )
+    ps = "$ErrorActionPreference='Stop'; " + ps + (
+        "; Start-Sleep -Milliseconds 200; "
+        "$actual=(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness).CurrentBrightness; "
+        "if ($null -eq $actual -or $actual -ne $expected) {exit 3}; Write-Output $actual")
     try:
         res = subprocess.run(
             ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
@@ -724,7 +800,7 @@ def _toggle_windows_radio(kind: str, state: str) -> Tuple[bool, str]:
         "$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]); "
         f"$r = $radios | Where-Object {{ $_.Kind -eq '{target_kind}' }} | Select-Object -First 1; "
         f"if (-not $r) {{ exit 2 }}; "
-        f"Await ($r.SetStateAsync('{target_state}')) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null; exit 0"
+        f"Await ($r.SetStateAsync('{target_state}')) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null; Start-Sleep -Milliseconds 300; if ($r.State -ne '{target_state}') {{ exit 3 }}; exit 0"
     )
     try:
         res = subprocess.run(
@@ -738,21 +814,8 @@ def _toggle_windows_radio(kind: str, state: str) -> Tuple[bool, str]:
             return True, f"{label} turned {state}"
     except Exception:
         pass
-    if kind == "wifi" and state == "off":
-        try:
-            r2 = subprocess.run(
-                ["netsh", "wlan", "disconnect"],
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=4,
-            )
-            if r2.returncode == 0:
-                return True, "Wi-Fi disconnected"
-        except Exception:
-            pass
     os.startfile(settings_uri)
-    return True, f"Opened {label} settings (toggle {state} there)"
+    return False, f"Could not verify {label} {state}. Settings opened."
 
 
 def _open_url_smart(url: str) -> str:
@@ -769,7 +832,8 @@ def _open_url_smart(url: str) -> str:
             return "Chrome"
         except Exception:
             pass
-    webbrowser.open(url)
+    if not webbrowser.open(url):
+        raise OSError("Browser rejected URL")
     return "Browser"
 
 
@@ -812,16 +876,27 @@ def _win_known_folder(guid_str: str) -> Optional[Path]:
 
 
 def _resolve_screenshots_dir() -> Path:
-    """Return the user's real Pictures/Screenshots folder (including OneDrive if redirected)."""
-    # FOLDERID_Screenshots, then FOLDERID_Pictures
+    """Return the user's real Pictures/Screenshots folder (preferring OneDrive Personal Pictures/Screenshots when present)."""
+    # 1. Prefer OneDrive Personal/Consumer Pictures/Screenshots (shown as '<Name> - Personal > Pictures > Screenshots' in Explorer)
+    for env_key in ("OneDriveConsumer", "OneDrive", "OneDriveCommercial"):
+        od = (os.environ.get(env_key) or "").strip()
+        if od:
+            od_pic = Path(od) / "Pictures"
+            if od_pic.is_dir():
+                return od_pic / "Screenshots"
+    if (Path.home() / "OneDrive" / "Pictures").is_dir():
+        return Path.home() / "OneDrive" / "Pictures" / "Screenshots"
+
+    # 2. Windows Known Folders: FOLDERID_Screenshots, then FOLDERID_Pictures
     ss_dir = _win_known_folder("{B7BEDE81-DF94-4682-A7D8-57A52620B86F}")
     if ss_dir is not None:
         return ss_dir
     pic_dir = _win_known_folder("{33E28130-4E1E-4676-835A-98395C3BC3BB}")
     if pic_dir is not None:
         return pic_dir / "Screenshots"
+
+    # 3. Standard local fallbacks
     for candidate in (
-        Path.home() / "OneDrive" / "Pictures" / "Screenshots",
         Path.home() / "Pictures" / "Screenshots",
         Path.home() / "Pictures",
         Path.home() / "Desktop",
@@ -832,18 +907,26 @@ def _resolve_screenshots_dir() -> Path:
 
 
 def _take_screenshot() -> Tuple[bool, str]:
-    import mss
-    from PIL import Image
+    from src import privacy
+    from src.config import load_settings
+
+    settings = load_settings()
+    if settings.privacy_locked or settings.screen_mode == "Privacy Mode":
+        return False, "Screen capture is disabled in Privacy settings."
+
+    try:
+        scope = privacy.scope(settings.screen_mode)
+        if scope in ("ask", "area"):
+            return False, "Use Attach screen to choose the capture area."
+        image = privacy.capture(scope, None, settings.blocked_apps)
+    except privacy.Denied as exc:
+        return False, str(exc)
 
     out_dir = _resolve_screenshots_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
-    fname = f"PetScreenshot_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+    fname = f"PetScreenshot_{dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.png"
     dest = out_dir / fname
-    with mss.mss() as sct:
-        mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-        raw = sct.grab(mon)
-        img = Image.frombytes("RGB", raw.size, raw.rgb)
-        img.save(dest, "PNG")
+    image.save(dest, "PNG")
     if not dest.exists():
         return False, "Screenshot file could not be written."
     return True, f"Screenshot saved: {dest}"
@@ -875,7 +958,7 @@ def execute_pc_action(action: PCAction) -> Tuple[bool, str]:
             if site_name.lower() == "youtube" and _try_launch_installed_webapp("YouTube"):
                 return True, "Opened YouTube app"
             opened_in = _open_url_smart(action.target)
-            return True, f"Opened {site_name} ({opened_in})"
+            return True, f"Sent {site_name} to {opened_in}"
 
         if action.kind == "play_youtube":
             video_url = _resolve_youtube_first_video_url(action.target)
@@ -892,6 +975,8 @@ def execute_pc_action(action: PCAction) -> Tuple[bool, str]:
             return True, f"Spotify not found — playing on YouTube ({opened_in}): {action.target}"
 
         if action.kind == "search_youtube":
+            if _try_search_open_youtube_app(action.target):
+                return True, f"Searched in YouTube app: {action.target}"
             q = urllib.parse.quote_plus(action.target)
             opened_in = _open_url_smart(f"https://www.youtube.com/results?search_query={q}")
             return True, f"YouTube search opened in {opened_in}: {action.target}"
@@ -910,26 +995,29 @@ def execute_pc_action(action: PCAction) -> Tuple[bool, str]:
                 os.startfile(cmd)
             else:
                 resolved = shutil.which(cmd) or cmd
-                try:
-                    os.startfile(resolved)
-                except OSError:
-                    subprocess.Popen(
-                        f'start "" "{cmd}"',
-                        shell=True,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
-            return True, f"Opened {action.label.replace('Open ', '')}"
+                if cmd=="code":
+                    for root in (Path(os.getenv("LOCALAPPDATA",""))/"Programs",Path(os.getenv("ProgramFiles",""))):
+                        exe=root/"Microsoft VS Code"/"Code.exe"
+                        if exe.is_file():
+                            resolved=str(exe)
+                            break
+                os.startfile(resolved)
+            hint = {"code":"Code.exe","chrome":"chrome.exe","notepad.exe":"notepad.exe",
+                    "msedge":"msedge.exe","calc.exe":"CalculatorApp.exe","mspaint.exe":"mspaint.exe"}.get(cmd)
+            if hint:
+                for _ in range(15):
+                    if any(p.lower()==hint.lower() for _,_,p,_ in _list_user_windows()):
+                        return True, f"Window detected: {hint}"
+                    time.sleep(.12)
+                return False, f"Launch requested but window not verified: {hint}"
+            return True, f"Launch requested: {action.label}"
 
         if action.kind == "volume":
-            if action.target == "up":
-                _tap_vk(VK_VOLUME_UP, times=4)
-                return True, "Volume increased"
-            if action.target == "down":
-                _tap_vk(VK_VOLUME_DOWN, times=4)
-                return True, "Volume decreased"
-            if action.target == "mute":
-                _tap_vk(VK_VOLUME_MUTE, times=1)
-                return True, "Volume mute toggled"
+            return pc_plus.audio(action.target)
+        if action.kind == "manage_file":
+            return pc_plus.manage(action.target)
+        if action.kind == "mouse":
+            return pc_plus.pointer(action.target)
 
         if action.kind == "media":
             vk = {
@@ -942,21 +1030,13 @@ def execute_pc_action(action: PCAction) -> Tuple[bool, str]:
                 return True, action.label
 
         if action.kind == "window":
-            if sys.platform != "win32":
-                return False, "Window control is supported on Windows."
-            user32 = ctypes.windll.user32
-            hwnd = user32.GetForegroundWindow()
-            if not hwnd:
-                return False, "No active window found."
-            if action.target == "minimize":
-                user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
-                return True, "Active window minimized"
-            if action.target == "maximize":
-                user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
-                return True, "Active window maximized"
-            if action.target == "close":
-                user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
-                return True, "Closed active window"
+            return _control_user_window(action.target)
+
+        if action.kind == "focus_app":
+            return _focus_named_app(action.target)
+
+        if action.kind == "list_windows":
+            return _list_open_windows_summary()
 
         if action.kind == "brightness":
             return _set_windows_brightness(action.target)
@@ -1058,7 +1138,7 @@ ALLOWED_ACTION_KINDS = frozenset({
     "open_app", "close_app", "open_url", "open_folder",
     "play_youtube", "play_music", "search_youtube", "search_web",
     "volume", "media", "brightness", "wifi", "bluetooth",
-    "window", "hotkey", "timer", "find_file", "clipboard",
+    "window", "focus_app", "list_windows", "hotkey", "timer", "find_file", "clipboard",
     "screenshot", "status", "time_date", "quick_math",
     "type_text", "lock", "power",
 })
@@ -1136,39 +1216,221 @@ def _execute_hotkey(name: str) -> Tuple[bool, str]:
         return False, f"Hotkey failed: {exc}"
 
 
+_PROTECTED_PROCESSES = frozenset({
+    "explorer.exe", "csrss.exe", "wininit.exe", "services.exe", "lsass.exe",
+    "svchost.exe", "dwm.exe", "system", "registry", "smss.exe", "winlogon.exe",
+    "desktoppetai.exe",
+})
+
+_SKIP_WINDOW_CLASSES = frozenset({
+    "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow", "ApplicationManager_ImmersiveShellWindow",
+})
+
+_CLOSE_EXE_ALIASES = {
+    "chrome": ("chrome.exe",),
+    "google chrome": ("chrome.exe",),
+    "browser": ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"),
+    "edge": ("msedge.exe",),
+    "microsoft edge": ("msedge.exe",),
+    "firefox": ("firefox.exe",),
+    "brave": ("brave.exe",),
+    "notepad": ("notepad.exe",),
+    "calculator": ("calculatorapp.exe", "calc.exe"),
+    "calc": ("calculatorapp.exe", "calc.exe"),
+    "vscode": ("code.exe",),
+    "vs code": ("code.exe",),
+    "visual studio code": ("code.exe",),
+    "spotify": ("spotify.exe",),
+    "whatsapp": ("whatsapp.exe", "whatsapp.root.exe"),
+    "telegram": ("telegram.exe",),
+    "discord": ("discord.exe",),
+    "paint": ("mspaint.exe",),
+    "cmd": ("cmd.exe", "windowsterminal.exe"),
+    "powershell": ("powershell.exe", "pwsh.exe", "windowsterminal.exe"),
+    "terminal": ("windowsterminal.exe", "powershell.exe"),
+    "vlc": ("vlc.exe",),
+    "excel": ("excel.exe",),
+    "word": ("winword.exe",),
+    "powerpoint": ("powerpnt.exe",),
+    "settings": ("systemsettings.exe",),
+}
+
+
+def _list_user_windows() -> List[Tuple[int, str, str, bool]]:
+    """Return visible top-level user windows in Z-order: [(hwnd, title, proc_name, is_minimized)], excluding DesktopPetAI."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import psutil
+        import win32gui
+        import win32process
+
+        my_pid = os.getpid()
+        results: List[Tuple[int, str, str, bool]] = []
+        GWL_EXSTYLE = -20
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_APPWINDOW = 0x00040000
+
+        def _cb(hwnd, _):
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            title = (win32gui.GetWindowText(hwnd) or "").strip()
+            if not title:
+                return
+            cls = win32gui.GetClassName(hwnd) or ""
+            if cls in _SKIP_WINDOW_CLASSES:
+                return
+            ex_style = win32gui.GetWindowLong(hwnd, GWL_EXSTYLE)
+            if (ex_style & WS_EX_TOOLWINDOW) and not (ex_style & WS_EX_APPWINDOW):
+                return
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if not pid or pid == my_pid:
+                return
+            try:
+                pname = psutil.Process(pid).name()
+            except Exception:
+                pname = ""
+            if pname.lower() == "desktoppetai.exe":
+                return
+            is_min = bool(win32gui.IsIconic(hwnd))
+            results.append((hwnd, title, pname, is_min))
+
+        win32gui.EnumWindows(_cb, None)
+        return results
+    except Exception:
+        return []
+
+
+def get_live_pc_context(max_windows: int = 10) -> str:
+    """Build a compact 1-line live summary of currently open Windows apps for the AI planner."""
+    wins = _list_user_windows()
+    if not wins:
+        return ""
+    active = next((w for w in wins if not w[3]), wins[0])
+    seen: List[str] = []
+    for _hwnd, title, pname, is_min in wins:
+        short_title = title[:42]
+        entry = f"{short_title} ({pname})" if pname else short_title
+        if is_min:
+            entry += " [minimized]"
+        if entry not in seen:
+            seen.append(entry)
+        if len(seen) >= max_windows:
+            break
+    return f"Active user window: {active[1][:50]} ({active[2]}) | Open windows: {'; '.join(seen)}"
+
+
+def _window_matches_app(title: str, proc_name: str, app_hint: str) -> bool:
+    key = (app_hint or "").lower().strip()
+    if not key:
+        return False
+    t_low = (title or "").lower()
+    p_low = (proc_name or "").lower()
+    p_stem = p_low[:-4] if p_low.endswith(".exe") else p_low
+    if key in t_low or key in p_stem:
+        return True
+    for exe in _CLOSE_EXE_ALIASES.get(key, ()):
+        if p_low == exe.lower():
+            return True
+    return False
+
+
+def _control_user_window(target: str) -> Tuple[bool, str]:
+    """Minimize, maximize, or close the real active user window (or named app) — NEVER DesktopPetAI itself."""
+    if sys.platform != "win32":
+        return False, "Window control is supported on Windows."
+    parts = (target or "").split("|", 1)
+    verb = parts[0].strip().lower()
+    app_hint = parts[1].strip() if len(parts) > 1 else ""
+
+    wins = _list_user_windows()
+    chosen = None
+    if app_hint:
+        for w in wins:
+            if _window_matches_app(w[1], w[2], app_hint):
+                chosen = w
+                break
+        if chosen is None:
+            return False, f"Could not find an open window for {app_hint}."
+    else:
+        for w in wins:
+            if verb in ("minimize", "close") and w[3]:
+                continue
+            chosen = w
+            break
+        if chosen is None and wins:
+            chosen = wins[0]
+
+    if chosen is None:
+        return False, "No active user window found."
+
+    hwnd, title, _pname, _is_min = chosen
+    user32 = ctypes.windll.user32
+    short_name = title.split(" - ")[-1][:36] if " - " in title else title[:36]
+    if verb == "minimize":
+        user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+        return bool(user32.IsIconic(hwnd)), f"Minimize requested for {short_name}"
+    if verb == "maximize":
+        user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+        return bool(user32.IsZoomed(hwnd)), f"Maximize requested for {short_name}"
+    if verb == "close":
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        time.sleep(.25)
+        return not user32.IsWindow(hwnd), f"Close requested for {short_name}"
+    return False, f"Unsupported window action: {verb}"
+
+
+def _focus_named_app(app_name: str) -> Tuple[bool, str]:
+    """Bring an already-open app window to the foreground (restoring it if minimized)."""
+    if sys.platform != "win32":
+        return False, "Window switching is supported on Windows."
+    wins = _list_user_windows()
+    for hwnd, title, pname, is_min in wins:
+        if _window_matches_app(title, pname, app_name):
+            user32 = ctypes.windll.user32
+            if is_min:
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            try:
+                user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+            return user32.GetForegroundWindow()==hwnd, f"Switch requested for {title[:40]}"
+    return False, f"{app_name.title()} is not currently open."
+
+
+def _list_open_windows_summary() -> Tuple[bool, str]:
+    wins = _list_user_windows()
+    if not wins:
+        return True, "Abhi koi user window khula nahi hai."
+    names: List[str] = []
+    for _hwnd, title, _pname, is_min in wins[:10]:
+        short = title[:36] + (" (minimized)" if is_min else "")
+        if short not in names:
+            names.append(short)
+    return True, "Open windows: " + ", ".join(names)
+
+
 def _close_named_app(app_name: str) -> Tuple[bool, str]:
+    """Reliably close standard desktop apps, Electron apps, and Microsoft Store UWP apps (e.g. WhatsApp)."""
     if sys.platform != "win32":
         return False, "Closing apps is supported on Windows."
     key = (app_name or "").lower().strip()
-    exe_map = {
-        "chrome": "chrome.exe", "google chrome": "chrome.exe", "browser": "chrome.exe",
-        "edge": "msedge.exe", "microsoft edge": "msedge.exe",
-        "notepad": "notepad.exe", "calculator": "CalculatorApp.exe", "calc": "CalculatorApp.exe",
-        "vscode": "Code.exe", "vs code": "Code.exe", "visual studio code": "Code.exe",
-        "spotify": "Spotify.exe", "whatsapp": "WhatsApp.exe",
-        "telegram": "Telegram.exe", "discord": "Discord.exe",
-        "paint": "mspaint.exe", "cmd": "cmd.exe", "powershell": "powershell.exe",
-        "vlc": "vlc.exe", "excel": "EXCEL.EXE", "word": "WINWORD.EXE",
-    }
-    exe = exe_map.get(key)
-    if not exe:
-        safe = re.sub(r"[^a-zA-Z0-9._-]", "", key)
-        if not safe:
-            return False, "Invalid app name."
-        exe = safe if safe.lower().endswith(".exe") else f"{safe}.exe"
-    try:
-        res = subprocess.run(
-            ["taskkill", "/IM", exe, "/T"],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if res.returncode == 0:
-            return True, f"Closed {app_name.title()}"
-        return False, f"{app_name.title()} is not currently running."
-    except Exception as exc:
-        return False, f"Could not close {app_name}: {exc}"
+    if not key:
+        return False, "Invalid app name."
+
+    user32 = ctypes.windll.user32
+    matches = [hwnd for hwnd,title,pname,_ in _list_user_windows()
+               if _window_matches_app(title,pname,key)]
+    if not matches:
+        return False, f"No matching window for {app_name}"
+    for hwnd in matches:
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)
+    for _ in range(10):
+        if not any(user32.IsWindow(hwnd) for hwnd in matches):
+            return True, f"Closed {app_name} windows"
+        time.sleep(.08)
+    return False, "Window still open. Check for a save prompt."
 
 
 def _find_and_open_file(query: str, search_roots: Optional[List[Path]] = None) -> Tuple[bool, str]:
@@ -1258,13 +1520,25 @@ def _handle_clipboard(mode: str) -> Tuple[bool, str]:
         return False, f"Clipboard error: {exc}"
 
 
-def parse_pc_commands(text: str) -> List[PCAction]:
+def parse_pc_commands(text: str, routines: str = "") -> List[PCAction]:
     """Layer 1 + Layer 3 parser supporting single commands, learned commands, and multi-command splits."""
+    if pc_plus.blocked(text):
+        return []
     raw = _clean(text)
     if not raw:
         return []
+    for line in (routines or "").splitlines():
+        name,sep,body = line.partition("=")
+        if sep and name.strip().casefold() == raw.strip(" .!").casefold():
+            return parse_pc_commands(body.strip())
+    if not re.match(r"^(type|likho|dictate)\s",raw,re.I):
+        raw = pc_plus.normalize(raw)
+        raw = re.sub(r"^coding ka mood hai,?\s+", "", raw, flags=re.I)
+        special = pc_plus.extra(raw)
+        if special:
+            return [special]
     # 1. Check Layer 3 learned cache first for exact multi-action phrases
-    learned = lookup_learned_command(text)
+    learned = lookup_learned_command(raw)
     if learned:
         return learned
     # 2. Try splitting compound commands BEFORE unanchored single-command regexes
@@ -1273,10 +1547,10 @@ def parse_pc_commands(text: str) -> List[PCAction]:
     if not re.match(r"^(?:type|likho|dictate)\s+", low):
         parts = [
             seg.strip(" .!?")
-            for seg in re.split(r"\s+(?:aur|and|phir|then|also)\s+|,\s*", raw, flags=re.IGNORECASE)
+            for seg in re.split(r"\s+(?:aur phir|and then|aur|and|phir|then|also)\s+|,\s*", raw, flags=re.IGNORECASE)
             if seg.strip()
         ]
-        if 2 <= len(parts) <= 4:
+        if 2 <= len(parts) <= 8:
             actions: List[PCAction] = []
             all_ok = True
             for part in parts:
@@ -1287,8 +1561,10 @@ def parse_pc_commands(text: str) -> List[PCAction]:
                 actions.append(act)
             if all_ok and actions:
                 return actions
+        if len(parts)>1:
+            return []
     # 3. Fall back to single-command parser
-    single = parse_pc_command(text)
+    single = parse_pc_command(raw)
     return [single] if single is not None else []
 
 
@@ -1404,7 +1680,7 @@ def validate_ai_action(raw: dict) -> Optional[PCAction]:
     if kind == "close_app":
         if not target or len(target) > 40:
             return None
-        return PCAction("close_app", target, label or f"Close {target}", needs_confirm=True)
+        return PCAction("close_app", target, f"Close {target}", needs_confirm=True)
 
     if kind == "open_url":
         if not target.startswith(("http://", "https://")) or any(c in target for c in ('"', "'", "`", ";", "|", "\n")):
@@ -1424,7 +1700,7 @@ def validate_ai_action(raw: dict) -> Optional[PCAction]:
         return PCAction(kind, target, label or f"{kind.replace('_', ' ').title()}: {target[:28]}")
 
     if kind == "volume":
-        if target not in ("up", "down", "mute"):
+        if target not in ("up", "down", "mute", "unmute") and not (re.fullmatch(r"[0-9]{1,3}",target) and int(target)<=100):
             return None
         return PCAction("volume", target, label or f"Volume {target}")
 
@@ -1444,9 +1720,21 @@ def validate_ai_action(raw: dict) -> Optional[PCAction]:
         return PCAction(kind, target, label or f"{kind.title()} {target}")
 
     if kind == "window":
-        if target not in ("minimize", "maximize", "close"):
+        w_parts = target.split("|", 1)
+        w_verb = w_parts[0].strip().lower()
+        w_app = w_parts[1].strip()[:40] if len(w_parts) > 1 else ""
+        if w_verb not in ("minimize", "maximize", "close"):
             return None
-        return PCAction("window", target, label or f"{target.title()} window", needs_confirm=(target == "close"))
+        norm_target = f"{w_verb}|{w_app}" if w_app else w_verb
+        return PCAction("window", norm_target, f"{w_verb.title()} {w_app or 'window'}", needs_confirm=(w_verb == "close"))
+
+    if kind == "focus_app":
+        if not target or len(target) > 40:
+            return None
+        return PCAction("focus_app", target, label or f"Switch to {target}")
+
+    if kind == "list_windows":
+        return PCAction("list_windows", "", label or "List open windows")
 
     if kind == "hotkey":
         if target not in HOTKEY_SPECS:
@@ -1473,11 +1761,11 @@ def validate_ai_action(raw: dict) -> Optional[PCAction]:
         return PCAction(kind, "", label or kind.title())
 
     if kind == "lock":
-        return PCAction("lock", "", label or "Lock Windows screen", needs_confirm=True)
+        return PCAction("lock", "", "Lock Windows screen", needs_confirm=True)
 
     if kind == "power":
         if target not in ("shutdown", "restart", "sleep", "cancel"):
             return None
-        return PCAction("power", target, label or f"Power: {target}", needs_confirm=(target != "cancel"))
+        return PCAction("power", target, f"Power: {target}", needs_confirm=(target != "cancel"))
 
     return None

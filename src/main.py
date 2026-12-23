@@ -61,7 +61,8 @@ from src.config import (
 )
 from src.gemini_live import GeminiLiveManager, GeminiTextClient
 from src.voice_fallback import FallbackVoiceManager
-from src import pc_ai_planner, pc_control
+from src import pc_ai_planner, pc_control, pc_plus
+from src import dictation_ui
 from src.voice_typing import (
     DICTATION_MODES,
     DICTATION_SCRIPTS,
@@ -341,7 +342,7 @@ class SettingsDialog(QDialog):
 
         self._sidebar = QListWidget(side_col)
         self._sidebar.setObjectName("Sidebar")
-        for item_text in ("General & API", "Voice & Models", "Wake Word", "Pet & Smart", "Memory", "Privacy", "Companion", "Habits", "Friendship", "PC & Typing", "Shortcuts"):
+        for item_text in ("General & API", "Voice & Models", "Wake Word", "Pet & Smart", "Memory", "Privacy", "Companion", "Habits", "Friendship", "PC & Typing", "Shortcuts", "Audio Quality"):
             self._sidebar.addItem(QListWidgetItem(item_text))
         self._sidebar.setCurrentRow(0)
         side_layout.addWidget(self._sidebar, stretch=1)
@@ -356,8 +357,15 @@ class SettingsDialog(QDialog):
         self._stack.addWidget(self._build_memory_page(settings))
         self._stack.addWidget(self._privacy_page(settings))
         self.prefs = Preferences(self._stack, settings)
-        self._stack.addWidget(self._build_pc_typing_page(settings))
+        from PySide6.QtWidgets import QScrollArea
+        typing_scroll = QScrollArea()
+        typing_scroll.setWidgetResizable(True)
+        typing_scroll.setWidget(self._build_pc_typing_page(settings))
+        self._stack.addWidget(typing_scroll)
         self._stack.addWidget(self._build_shortcuts_page(settings))
+        from src.audio_panel import AudioPanel
+        self.audio_panel=AudioPanel(self,settings)
+        self._stack.addWidget(self.audio_panel)
         self._sidebar.currentRowChanged.connect(self._stack.setCurrentIndex)
         self._sidebar.currentRowChanged.connect(self._preview_page)
         self.finished.connect(lambda *_: self.prefs.movie.stop())
@@ -625,6 +633,8 @@ class SettingsDialog(QDialog):
         return page
 
     def _voice_check(self):
+        if self.audio_panel.token is not None:
+            return
         from src.voice_check import VoiceCheck
         settings = self.build_updated_settings()
         if not settings.effective_api_key():
@@ -815,6 +825,12 @@ class SettingsDialog(QDialog):
         self._pc_control_cb = QCheckBox("Enable Basic PC Control (apps, YouTube/Google, volume, media, screenshot)")
         self._pc_control_cb.setChecked(s.pc_control_enabled)
         c.addWidget(self._pc_control_cb)
+        c.addWidget(self._label("Voice & chat routines • one phrase = commands per line"))
+        self._routines = QPlainTextEdit()
+        self._routines.setFixedHeight(78)
+        self._routines.setPlaceholderText("coding mode = VS Code kholo aur GitHub kholo aur volume 30%")
+        self._routines.setPlainText(s.pc_routines)
+        c.addWidget(self._routines)
 
         self._offline_voice_cb = QCheckBox("Offline-First Basic Voice Commands (faster-whisper tiny, zero API)")
         self._offline_voice_cb.setChecked(s.offline_voice_commands_enabled)
@@ -834,7 +850,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(card)
 
         card2, c2 = self._make_card()
-        self._voice_typing_cb = QCheckBox("Enable Voice Typing / Dictation (Global shortcut: Ctrl+Shift+Space)")
+        self._voice_typing_cb = QCheckBox(f"Enable Voice Typing / Dictation ({s.shortcut_voice_typing})")
         self._voice_typing_cb.setChecked(s.voice_typing_enabled)
         c2.addWidget(self._voice_typing_cb)
 
@@ -855,9 +871,12 @@ class SettingsDialog(QDialog):
         self._vt_continuous_cb = QCheckBox("Continuous Multi-Sentence Dictation (keeps typing until stopped)")
         self._vt_continuous_cb.setChecked(s.voice_typing_continuous)
         c2.addWidget(self._vt_continuous_cb)
+        self._vt_hold = QCheckBox("Push-to-talk • hold shortcut, release to type")
+        self._vt_hold.setChecked(s.voice_typing_hold)
+        c2.addWidget(self._vt_hold)
 
         vt_hint = self._label(
-            "Press Ctrl+Shift+Space in any app (WhatsApp, Gmail, VS Code, Notepad). "
+            "Shortcut again or Finish keeps the last phrase. Esc cancels pending speech. "
             "Spoken commands: 'send karo', 'undo', 'delete last word', 'select all', 'clear all', 'stop typing'.",
             "HintText",
         )
@@ -965,7 +984,7 @@ class SettingsDialog(QDialog):
         return page
 
     def build_updated_settings(self) -> AppSettings:
-        return replace(self._settings, **self.prefs.values(),
+        return replace(self._settings, **self.prefs.values(), **self.audio_panel.values(),
             recap=self._recap.toPlainText().strip(),
             api_key=self._api_key.text().strip(),
             memory_enabled=self._use_memory.isChecked(),
@@ -995,10 +1014,12 @@ class SettingsDialog(QDialog):
             pet_x=self._settings.pet_x,
             pet_y=self._settings.pet_y,
             pc_control_enabled=self._pc_control_cb.isChecked(),
+            pc_routines=self._routines.toPlainText(),
             voice_typing_enabled=self._voice_typing_cb.isChecked(),
             voice_typing_script=self._vt_script.currentText(),
             voice_typing_mode=self._vt_mode.currentText(),
             voice_typing_continuous=self._vt_continuous_cb.isChecked(),
+            voice_typing_hold=self._vt_hold.isChecked(),
             barge_in_enabled=self._barge_in_cb.isChecked(),
             offline_voice_commands_enabled=self._offline_voice_cb.isChecked(),
             shortcut_toggle_pet=self._sc_toggle_pet.text().strip() or "Ctrl+Shift+H",
@@ -1048,9 +1069,14 @@ class DesktopPetApp(QObject):
         self._live = GeminiLiveManager(self._settings)
         self._fallback_voice = FallbackVoiceManager(self._settings)
         self._voice_typing = VoiceTypingManager(self._settings)
+        self._mic_bar = dictation_ui.MicBar(self._voice_typing)
+        self._typing_timer = QTimer(self)
+        self._typing_timer.setInterval(55)
+        self._typing_timer.timeout.connect(self._typing_tick)
+        self._target = None
+        self._typed = ""
         self._last_pc_cmd = ("", 0.0)
         self._live_uttr_buf = ""
-        self._live_uttr_ts = 0.0
 
         # Wake word & Auto-Ghost / Activity mood
         self._wake = WakeWordListener(
@@ -1074,7 +1100,7 @@ class DesktopPetApp(QObject):
 
     def _own_hwnds(self):
         hwnds = []
-        for widget in (self._pet, self._chat, self._overlay):
+        for widget in (self._pet, self._chat, self._overlay, self._mic_bar):
             try:
                 hwnds.append(int(widget.winId()))
             except Exception:
@@ -1094,8 +1120,8 @@ class DesktopPetApp(QObject):
         act_voice.triggered.connect(self.toggle_voice_session)
         menu.addAction(act_voice)
 
-        act_vt = QAction("Voice Typing   Ctrl+Shift+Space", menu)
-        act_vt.triggered.connect(self.toggle_voice_typing)
+        act_vt = self._typing_tray = QAction("Voice Typing", menu)
+        act_vt.triggered.connect(lambda: QTimer.singleShot(120,self.toggle_voice_typing))
         menu.addAction(act_vt)
 
         act_pet_vis = QAction("Show / Hide Pet", menu)
@@ -1181,11 +1207,12 @@ class DesktopPetApp(QObject):
 
         # Gemini Live voice callbacks
         self._live.state_changed.connect(self._on_live_state_changed)
-        self._live.user_transcript.connect(self._on_live_user_transcript)
+        self._live.user_transcript.connect(self._collect_pc_text)
+        self._live.reply_completed.connect(self._finish_pc_text)
         self._live.assistant_transcript.connect(self._chat.append_assistant_chunk)
         self._live.interrupted.connect(self._chat.finish_assistant_stream)
         self._live.turn_finished.connect(self._chat.finish_assistant_stream)
-        self._live.turn_finished.connect(lambda: setattr(self, '_live_uttr_buf', ''))
+        self._live.turn_finished.connect(self._clear_pc_text)
         self._live.reply_completed.connect(self._voice_reward)
         self._live.status_message.connect(lambda msg: self._pet.show_bubble(msg, 2800))
         self._live.error_occurred.connect(self._on_live_error)
@@ -1202,11 +1229,14 @@ class DesktopPetApp(QObject):
         self._fallback_voice.error_occurred.connect(self._on_live_error)
 
         # Voice Typing / Dictation
-        self._shift_hook.voice_typing_triggered.connect(self.toggle_voice_typing)
+        self._shift_hook.voice_typing_triggered.connect(self._typing_press)
+        self._shift_hook.typing_released.connect(self._typing_release)
+        self._shift_hook.typing_cancel.connect(self._voice_typing.stop)
+        self._shift_hook.typing_click.connect(self._typing_click)
         self._shift_hook.toggle_pet_triggered.connect(self.toggle_pet_visibility)
         self._shift_hook.toggle_voice_triggered.connect(self.toggle_voice_session)
         self._shift_hook.custom_shortcut_triggered.connect(self._on_custom_shortcut)
-        self._voice_typing.state_changed.connect(self._on_live_state_changed)
+        self._voice_typing.state_changed.connect(self._typing_state)
         self._voice_typing.text_ready.connect(self._on_voice_typing_text)
         self._voice_typing.action_ready.connect(self._on_voice_typing_action)
         self._voice_typing.status_message.connect(lambda msg: self._pet.show_bubble(msg, 2800))
@@ -1309,6 +1339,7 @@ class DesktopPetApp(QObject):
     def _emergency(self):
         if self._locked:
             return
+        self._live_uttr_buf = ""
         self._locked = self._settings.privacy_locked = True
         self._coach.reset()
         self._overlay.hide()
@@ -1370,6 +1401,14 @@ class DesktopPetApp(QObject):
         try:
             if self._settings.review_before_sharing:
                 return request_image(self, points, voice)
+            QApplication.processEvents()
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+                    ctypes.windll.dwmapi.DwmFlush()
+                except Exception:
+                    pass
+                time.sleep(0.04)
             return capture_direct_screen(points)
         except Exception as exc:
             logger.warning("Screen capture failed: %s", exc)
@@ -1381,6 +1420,9 @@ class DesktopPetApp(QObject):
                 self._chat.show()
 
     def toggle_voice_session(self) -> None:
+        if self._voice_typing.is_active():
+            self._voice_typing.finish()
+            return
         if self._locked or self._reviewing or self._settings_open:
             self._pet.show_bubble("Mic unavailable • check privacy")
             return
@@ -1418,7 +1460,45 @@ class DesktopPetApp(QObject):
             self._live.start_session()
         self._update_privacy()
 
-    def toggle_voice_typing(self) -> None:
+    def _typing_click(self,x,y):
+        if self._voice_typing.is_active() and not dictation_ui.over_bar(self._mic_bar,x,y):
+            self._voice_typing.stop()
+            self._pet.show_bubble("Typing cancelled • cursor moved",2000)
+
+    def _typing_press(self):
+        self.toggle_voice_typing(self._settings.voice_typing_hold)
+
+    def _typing_release(self):
+        s = self._voice_typing.session
+        if s and s.hold:
+            self._voice_typing.finish()
+
+    def _typing_state(self,state):
+        if state=="idle":
+            self._typing_timer.stop()
+            self._mic_bar.hide()
+            self._target = None
+            self._typed = ""
+        self._on_live_state_changed(state)
+
+    def _typing_tick(self):
+        s = self._voice_typing.session
+        if not s:
+            return
+        if self._locked or dictation_ui.focus()!=self._target:
+            self._voice_typing.stop()
+            self._pet.show_bubble("Typing cancelled • focus changed",2400)
+            return
+        self._mic_bar.update_state(s)
+        if dictation_ui.modifiers():
+            if s.finish.is_set():
+                self._mic_bar.status.setText("Release shortcut keys")
+            return
+        self._voice_typing.poll()
+
+    def toggle_voice_typing(self,hold=False) -> None:
+        if self._settings_open or self._reviewing:
+            return
         if self._locked:
             self._pet.show_bubble("Privacy lock is on")
             return
@@ -1426,7 +1506,7 @@ class DesktopPetApp(QObject):
             self._pet.show_bubble("Enable Voice Typing in Settings", 2500)
             return
         if self._voice_typing.is_active():
-            self._voice_typing.start_dictation()  # Stops early and transcribes immediately
+            self._voice_typing.finish()
             return
         if not self._settings.effective_api_key():
             from src import local_stt
@@ -1438,26 +1518,40 @@ class DesktopPetApp(QObject):
             self._live.stop_session()
         if self._fallback_voice.is_active():
             self._fallback_voice.stop()
+        self._target = dictation_ui.focus()
+        if not self._target:
+            self._pet.show_bubble("Click in a text field first",2200)
+            return
+        from src.screen_overlay import _active_window_title
         self._wake.pause()
-        self._pet.touch_activity()
-        play_audio_cue("cue_wake.wav", self._settings.sound_cues_enabled)
-        self._voice_typing.start_dictation()
+        self._typed = ""
+        self._voice_typing.start_dictation(_active_window_title(),hold)
+        self._mic_bar.present(self._voice_typing.session)
+        self._typing_timer.start()
 
     def _on_voice_typing_text(self, text: str) -> None:
-        if self._locked or not text:
+        if self._locked or not text or not self._target:
             return
-        ok = paste_text_at_cursor(text)
-        if ok:
-            preview = text if len(text) <= 28 else text[:25] + "..."
-            self._pet.show_bubble(f"Typed: {preview}", 2200)
+        if self._typed and not self._typed[-1].isspace() and text[0] not in "\n,.!?;:।":
+            text = " " + text
+        if dictation_ui.insert(text,self._target):
+            self._typed = (self._typed+text)[-1500:]
         else:
-            self._pet.show_bubble("Could not paste at cursor", 2600)
+            self._voice_typing.stop()
+            self._pet.show_bubble("Typing stopped • check cursor or app permissions",3000)
 
     def _on_voice_typing_action(self, action: str) -> None:
-        if self._locked or not action:
+        if self._locked or not action or not self._target or dictation_ui.focus()!=self._target:
+            self._voice_typing.stop()
             return
-        ok = execute_dictation_key_action(action)
+        if action=="delete_sentence":
+            ok = dictation_ui.delete_sentence(self._typed,self._target)
+        else:
+            ok = execute_dictation_key_action(action)
+        if ok:
+            self._typed = ""
         labels = {
+            "delete_sentence": "Deleted last sentence",
             "enter": "Sent (Enter)",
             "undo": "Undo",
             "delete_word": "Deleted word",
@@ -1469,33 +1563,58 @@ class DesktopPetApp(QObject):
         else:
             self._pet.show_bubble("Voice edit action failed", 2200)
 
-    def _on_fallback_confirm_pc_action(self, transcript: str, action: pc_control.PCAction) -> None:
-        if self._locked or not self._settings.pc_control_enabled:
-            return
-        msg = self._run_pc_action(action, from_chat=False)
-        self._chat.append_system_note(f"PC Control • {msg}")
+    def _on_fallback_confirm_pc_action(self, transcript, actions):
+        if not self._locked and self._settings.pc_control_enabled:
+            msg = self._run_pc_actions(actions)
+            self._chat.append_system_note(f"PC Control • {msg}")
 
-    def _run_pc_action(self, action: pc_control.PCAction, from_chat: bool = False) -> str:
-        if action.needs_confirm:
+    def _run_pc_action(self, action, from_chat=False):
+        if self._locked or not self._settings.pc_control_enabled:
+            return False, "PC control disabled"
+        kind = action.kind
+        if kind in ("buttons","button","screenshot") and self._settings.screen_mode == "Privacy Mode":
+            return False, "Screen access disabled"
+        label = action.label
+        if kind in ("button","buttons"):
+            win = pc_plus.target_window(self._settings.blocked_apps)
+            label += f" in {win.app} — {win.title}"
+        if kind=="mouse" and action.needs_confirm:
+            import win32api, win32gui
+            pos = win32api.GetCursorPos()
+            hwnd = win32gui.WindowFromPoint(pos)
+            label += f" at {pos}"
+        if action.needs_confirm or kind in ("buttons","screenshot","find_file"):
             box = QMessageBox(self._chat if from_chat else None)
             box.setWindowTitle("Confirm PC Action")
-            box.setText(f"{action.label}?")
-            box.setIcon(QMessageBox.Icon.Question)
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setText(f"{label}?")
             box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             box.setDefaultButton(QMessageBox.StandardButton.No)
             box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-            if box.exec() != QMessageBox.StandardButton.Yes:
-                return f"Cancelled: {action.label}"
-        ok, msg = pc_control.execute_pc_action(action)
-        self._pet.show_bubble(msg, 2600)
-        return msg if ok else f"Could not complete: {msg}"
+            if box.exec() != QMessageBox.StandardButton.Yes or self._locked or not self._settings.pc_control_enabled:
+                return False, f"Cancelled: {label}"
+        if kind in ("button","buttons"):
+            if pc_plus.target_window(self._settings.blocked_apps)!=win:
+                return False,"Target changed"
+            return pc_plus.buttons(win.handle,action.target)
+        if kind=="mouse" and action.needs_confirm:
+            if not hwnd or win32gui.WindowFromPoint(pos)!=hwnd:
+                return False,"Mouse target changed"
+            win32api.SetCursorPos(pos)
+        return pc_plus.attempt(action,pc_control.execute_pc_action)
 
-    def _run_pc_actions(self, actions: list[pc_control.PCAction], from_chat: bool = False) -> str:
-        results = [self._run_pc_action(a, from_chat=from_chat) for a in actions]
-        combined = " • ".join(r for r in results if r)
-        if len(results) > 1 and combined:
-            self._pet.show_bubble(combined[:72], 3000)
-        return combined
+    def _run_pc_actions(self, actions, from_chat=False):
+        if getattr(self,"_pc_busy",False):
+            return "Another PC action is pending"
+        self._pc_busy=True
+        try:
+            msg=pc_plus.sequence(actions,lambda a:self._run_pc_action(a,from_chat))
+        except Exception as exc:
+            msg=f"Stopped: {exc}"
+        finally:
+            self._pc_busy=False
+        self._pet.show_bubble(msg[:110],3000)
+        return msg
 
     def _on_pc_timer_alert(self, msg: str) -> None:
         play_audio_cue("cue_wake.wav", self._settings.sound_cues_enabled)
@@ -1517,20 +1636,21 @@ class DesktopPetApp(QObject):
         msg = self._run_pc_actions(plan.actions, from_chat=False)
         self._chat.append_system_note(f"Smart PC Control • {msg}")
 
-    def _on_live_user_transcript(self, text: str) -> None:
+    def _clear_pc_text(self):
+        self._live_uttr_buf = ""
+
+    def _collect_pc_text(self,text):
         self._chat.append_user_message(text)
-        if self._locked or not self._settings.pc_control_enabled:
+        if not self._locked and self._settings.pc_control_enabled:
+            self._live_uttr_buf += " " + text
+
+    def _finish_pc_text(self):
+        buf = self._live_uttr_buf.strip()
+        self._live_uttr_buf = ""
+        if not buf or self._locked or not self._settings.pc_control_enabled:
             return
         now = time.monotonic()
-        if (now - self._live_uttr_ts) > 4.5:
-            self._live_uttr_buf = ""
-        self._live_uttr_ts = now
-        self._live_uttr_buf = (self._live_uttr_buf + " " + (text or "")).strip()
-        if len(self._live_uttr_buf) > 160:
-            self._live_uttr_buf = self._live_uttr_buf[-160:]
-
-        # Layer 1 + Layer 3 (Instant Offline + Learned Cache)
-        actions = pc_control.parse_pc_commands(text) or pc_control.parse_pc_commands(self._live_uttr_buf)
+        actions = pc_control.parse_pc_commands(buf,self._settings.pc_routines)
         if actions:
             sig = "|".join(f"{a.kind}:{a.target}" for a in actions)
             if self._last_pc_cmd[0] == sig and (now - self._last_pc_cmd[1]) < 3.0:
@@ -1542,7 +1662,6 @@ class DesktopPetApp(QObject):
             return
 
         # Layer 2 (Smart AI Router only when phrase looks like a PC intent)
-        buf = self._live_uttr_buf
         if (
             len(buf.split()) >= 2
             and self._settings.effective_api_key()
@@ -1562,6 +1681,7 @@ class DesktopPetApp(QObject):
 
     def _apply_shortcuts(self) -> None:
         s = self._settings
+        self._typing_tray.setText("Voice Typing   "+s.shortcut_voice_typing)
         self._shift_hook.configure_shortcuts(
             {
                 "privacy_lock": s.shortcut_privacy_lock,
@@ -1600,7 +1720,7 @@ class DesktopPetApp(QObject):
             return
         if not self._pet.isVisible():
             self.show_pet()
-        actions = pc_control.parse_pc_commands(command)
+        actions = pc_control.parse_pc_commands(command,self._settings.pc_routines)
         if actions:
             msg = self._run_pc_actions(actions, from_chat=False)
             self._chat.append_system_note(f"Shortcut • {msg}")
@@ -1862,7 +1982,7 @@ class DesktopPetApp(QObject):
             self._memory_command(*cmd)
             return
         if self._settings.pc_control_enabled and not self._locked and not include_screen:
-            pc_actions = pc_control.parse_pc_commands(prompt)
+            pc_actions = pc_control.parse_pc_commands(prompt,self._settings.pc_routines)
             if pc_actions:
                 msg = self._run_pc_actions(pc_actions, from_chat=True)
                 self._chat.begin_assistant_stream()
@@ -1926,7 +2046,7 @@ class DesktopPetApp(QObject):
             and not self._locked
         ):
             msg = self._run_pc_actions(plan.actions, from_chat=True)
-            reply_text = f"{plan.reply}\n({msg})" if plan.reply else msg
+            reply_text = msg
             self._chat.begin_assistant_stream()
             self._chat.append_assistant_chunk(reply_text)
             self._chat.finish_assistant_stream()
@@ -1983,7 +2103,8 @@ class DesktopPetApp(QObject):
         self._pet.set_core_state(state)
         if state == "idle":
             self._chat.set_voice_active(False)
-            self._wake.resume()
+            if not self._voice_typing.is_active():
+                self._wake.resume()
         elif state == "speaking":
             self._chat.set_status("Speaking", "#34D399")
         elif state == "listening":
@@ -2025,6 +2146,7 @@ class DesktopPetApp(QObject):
             return
         if self._chat.isVisible():
             self._chat.hide()
+        self._voice_typing.stop()
         dlg = SettingsDialog(self._settings, parent=self._pet)
         dlg._sidebar.setCurrentRow(4 if memory_page else page)
         if draft is not None:
@@ -2042,6 +2164,7 @@ class DesktopPetApp(QObject):
             accepted = dlg.exec() == QDialog.DialogCode.Accepted
         finally:
             self._settings_open = False
+            self._mic_test(False)
             if not self._live.is_active() and not self._fallback_voice.is_active():
                 self._wake.resume()
         updated = dlg.build_updated_settings() if accepted else None
@@ -2052,6 +2175,9 @@ class DesktopPetApp(QObject):
             except OSError:
                 QMessageBox.warning(self._pet, "Settings", "Changes could not be saved.")
                 return
+            if any(getattr(updated,k)!=getattr(self._settings,k) for k in
+                   ("mic_name","mic_sensitivity","mic_floor","audio_mode")):
+                self._wake.stop()
             self._apply_profile(updated)
 
             self._pet.set_pet_size(updated.pet_size)
