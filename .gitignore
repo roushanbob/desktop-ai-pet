@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/DesktopPetAI/
+*.spec
+assets/whisper_models/
+settings.json
+learned_commands.json
+benchmark-*.json
+.DS_Store
+Thumbs.db

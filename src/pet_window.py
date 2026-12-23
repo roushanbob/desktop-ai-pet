@@ -1,0 +1,534 @@
+"""Frameless transparent always-on-top draggable cartoon pet widget with Retina SmoothPixmapTransform rendering."""
+
+from __future__ import annotations
+
+import math
+from shiboken6 import isValid
+from collections import OrderedDict
+from typing import Dict, Optional
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent, QMovie, QPainter, QPixmap
+from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+
+from src import skins
+
+SPRITE_FILES: Dict[str, str] = {
+    "idle": "assets/pet_idle.webp",
+    "listening": "assets/pet_listening.webp",
+    "thinking": "assets/pet_thinking.webp",
+    "speaking": "assets/pet_speaking.webp",
+    "dragging": "assets/pet_dragging.webp",
+    "sleep": "assets/pet_sleep.webp",
+    "coding": "assets/pet_coding.webp",
+    "surprised": "assets/pet_surprised.webp",
+}
+
+
+class _SmoothSpriteCanvas(QWidget):
+    """Caches scaled frames at display pixel density with smooth floating, breathing, and state-aware animations."""
+
+    def __init__(self, size_px: int, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.rank = 0
+        self.celebrate = False
+        self.anim_state = "idle"
+        self.hovered = False
+        self._phase = 0.0
+        self._movie: Optional[QMovie] = None
+        self.setFixedSize(size_px, size_px)
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(33)  # ~30 FPS silky smooth motion
+        self._anim_timer.timeout.connect(self._tick_anim)
+
+    def _tick_anim(self) -> None:
+        speed = {
+            "speaking": 0.16,
+            "listening": 0.12,
+            "thinking": 0.13,
+            "dragging": 0.08,
+            "sleep": 0.035,
+        }.get(self.anim_state, 0.075)
+        self._phase = (self._phase + speed) % (math.pi * 200.0)
+        self.update()
+
+    def set_movie(self, movie: Optional[QMovie]) -> None:
+        if self._movie is movie:
+            return
+        if self._movie is not None:
+            try:
+                self._movie.frameChanged.disconnect(self.update)
+            except Exception:
+                pass
+            self._movie.stop()
+        self._movie = movie
+        if self._movie is not None:
+            self._movie.frameChanged.connect(self.update)
+            if self.isVisible():
+                self._movie.start()
+        self.update()
+
+    def hideEvent(self, event):
+        self._anim_timer.stop()
+        if self._movie and isValid(self._movie) and self._movie.state() == QMovie.MovieState.Running:
+            self._movie.setPaused(True)
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
+        if self._movie:
+            self._movie.start()
+
+    def _draw_state_fx(self, painter: QPainter, w: float, h: float) -> None:
+        cx, cy = w * 0.5, h * 0.5
+        base_r = min(w, h) * 0.44
+        painter.save()
+        if self.anim_state == "listening":
+            # Smooth expanding indigo sonar rings
+            for k in range(2):
+                prog = ((self._phase * 0.35 + k * 0.5) % 1.0)
+                r = base_r * (0.78 + 0.34 * prog)
+                alpha = int((1.0 - prog) * 145)
+                pen = painter.pen()
+                pen.setWidthF(2.2)
+                pen.setColor(QColor(99, 102, 241, alpha))
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QPoint(int(cx), int(cy)), int(r), int(r))
+        elif self.anim_state == "speaking":
+            # Gentle pulsing voice-aura ring
+            pulse = 0.5 + 0.5 * math.sin(self._phase * 2.2)
+            r = base_r * (0.86 + 0.14 * pulse)
+            pen = painter.pen()
+            pen.setWidthF(2.4 + pulse * 1.4)
+            pen.setColor(QColor(52, 211, 153, int(90 + 90 * pulse)))
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPoint(int(cx), int(cy)), int(r), int(r))
+        elif self.anim_state == "thinking":
+            # Three sleek orbiting dots
+            painter.setPen(Qt.PenStyle.NoPen)
+            for i in range(3):
+                ang = self._phase * 1.15 + i * (2.0 * math.pi / 3.0)
+                dx = cx + math.cos(ang) * (base_r * 0.98)
+                dy = cy + math.sin(ang) * (base_r * 0.98)
+                painter.setBrush(QColor(165, 180, 252, 220))
+                painter.drawEllipse(QPoint(int(dx), int(dy)), 4, 4)
+        painter.restore()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        w, h = float(self.width()), float(self.height())
+        self._draw_state_fx(painter, w, h)
+
+        # Smooth idle float + subtle breathing + hover lift (pet colors untouched)
+        if self.anim_state == "dragging":
+            bob_y = 0.0
+            scale = 1.04
+            tilt = math.sin(self._phase * 1.4) * 3.0
+        elif self.anim_state == "sleep":
+            bob_y = math.sin(self._phase) * 2.0
+            scale = 0.96 + 0.015 * math.sin(self._phase)
+            tilt = 0.0
+        elif self.anim_state == "speaking":
+            bob_y = -abs(math.sin(self._phase * 1.8)) * 5.0
+            scale = 0.99 + 0.03 * abs(math.sin(self._phase * 1.8))
+            tilt = math.sin(self._phase * 0.9) * 1.8
+        else:
+            bob_y = math.sin(self._phase) * 3.6 - (3.5 if self.hovered else 0.0)
+            scale = (0.985 + 0.018 * math.sin(self._phase * 0.95)) * (1.04 if self.hovered else 1.0)
+            tilt = math.sin(self._phase * 0.6) * (2.2 if self.hovered else 0.8)
+
+        painter.save()
+        painter.translate(w * 0.5, h * 0.5 + bob_y)
+        painter.rotate(tilt)
+        painter.scale(scale, scale)
+        painter.translate(-w * 0.5, -h * 0.5)
+
+        if self._movie is not None:
+            pix = self._movie.currentPixmap()
+            if not pix.isNull():
+                target = QRect(0, 0, self.width(), self.height())
+                painter.drawPixmap(target, pix)
+                if self.rank >= 6:
+                    self.decorations(painter)
+                painter.restore()
+                return
+
+        # Fallback avatar if sprite file is missing
+        painter.setBrush(QColor(59, 130, 246, 230))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(8, 8, self.width() - 16, self.height() - 16)
+        painter.restore()
+
+
+    def decorations(self, painter):
+        from PySide6.QtGui import QPolygon
+        painter.save()
+        painter.scale(self.width()/160,self.height()/160)
+        painter.setPen(Qt.NoPen)
+        f = self._movie.currentFrameNumber()
+        if self.rank >= 51:
+            painter.setBrush(QColor("#ffca51"))
+            painter.drawPolygon(QPolygon([QPoint(x,y) for x,y in
+                [(61,6),(72,13),(80,2),(88,13),(99,6),(94,23),(66,23)]]))
+            painter.setBrush(QColor("#fb647d"))
+            painter.drawEllipse(77,13,6,6)
+        if self.rank >= 76:
+            painter.setBrush(QColor("#98f7ff"))
+            for i in range(10):
+                a = i*math.pi/5+f*.05
+                r = 2+i%3
+                painter.drawEllipse(QPoint(80+int(73*math.cos(a)),80+int(73*math.sin(a))),r,r)
+        if self.celebrate:
+            painter.setPen(QColor("#ff648d"))
+            font = painter.font()
+            font.setPixelSize(20)
+            painter.setFont(font)
+            for i in range(5 if self.rank>=31 else 1):
+                painter.drawText(8+i*32,90-(f*8+i*19)%71,"♥")
+        painter.restore()
+
+
+class PetWindow(QWidget):
+    """Always-on-top transparent cartoon pet supporting 5 core states + 3 context moods."""
+
+    left_clicked = Signal()
+    right_clicked = Signal()
+    position_changed = Signal(int, int)
+    hide_requested = Signal()
+
+    def __init__(self, pet_size: int = 148, sleep_timeout_sec: int = 300, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
+
+        self._pet_size = max(88, min(260, int(pet_size)))
+        self._core_state: str = "idle"
+        self._activity_mood: str = "normal"  # "normal" | "coding" | "surprised"
+        self._is_sleeping: bool = False
+        self._is_ghost: bool = False
+        self._pre_ghost_pos: Optional[QPoint] = None
+
+        # Drag tracking
+        self._press_global: Optional[QPoint] = None
+        self._drag_offset: QPoint = QPoint(0, 0)
+        self._is_dragging: bool = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(2)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._bubble = QLabel("", self)
+        self._bubble.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._bubble.setStyleSheet(
+            """
+            QLabel {
+                background-color: rgba(11, 17, 32, 235);
+                color: #F1F5F9;
+                border: 1px solid rgba(56, 189, 248, 170);
+                border-radius: 10px;
+                padding: 4px 11px;
+                font-family: 'Segoe UI Variable', 'Segoe UI', sans-serif;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            """
+        )
+        self._bubble.hide()
+
+        self._sprite_canvas = _SmoothSpriteCanvas(self._pet_size, self)
+
+        layout.addWidget(self._bubble, alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self._sprite_canvas, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        # Floating hover-only Hide ('×') button at top-right of pet (appears only on cursor hover)
+        self._hide_btn = QPushButton("×", self)
+        self._hide_btn.setFixedSize(22, 22)
+        self._hide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hide_btn.setToolTip("Hide pet (say wake word or press shortcut to bring back)")
+        self._hide_btn.setStyleSheet(
+            "QPushButton { background-color: rgba(17, 18, 21, 215); color: #E2E8F0; "
+            "border: 1px solid rgba(148, 163, 184, 140); border-radius: 11px; "
+            "font-size: 13px; font-weight: 700; padding: 0px; }"
+            "QPushButton:hover { background-color: rgba(239, 68, 68, 235); color: #FFFFFF; border-color: #FCA5A5; }"
+        )
+        self._hide_btn.clicked.connect(self.hide_requested.emit)
+        self._hide_btn.hide()
+        self._hide_btn_timer = QTimer(self)
+        self._hide_btn_timer.setSingleShot(True)
+        self._hide_btn_timer.setInterval(450)
+        self._hide_btn_timer.timeout.connect(self._maybe_hide_btn)
+
+        self.skin = "Robo"
+        self._movies = OrderedDict()
+        self._render_px = 0
+        self.set_pet_size(self._pet_size)
+
+        self._bubble_timer = QTimer(self)
+        self._bubble_timer.setSingleShot(True)
+        self._bubble_timer.timeout.connect(self._bubble.hide)
+
+        self._sleep_timer = QTimer(self)
+        self._sleep_timer.setSingleShot(True)
+        self._sleep_timer.setInterval(max(30, int(sleep_timeout_sec)) * 1000)
+        self._sleep_timer.timeout.connect(self._enter_sleep)
+        self._sleep_timer.start()
+
+        self._apply_effective_sprite()
+
+    def set_companion(self, skin, rank):
+        self._sprite_canvas.rank = rank
+        if self.skin != skin:
+            self.skin = skin
+            self._sprite_canvas.set_movie(None)
+            self._movies.clear()
+            self._apply_effective_sprite()
+        self._sprite_canvas.update()
+
+    def celebrate(self):
+        self._sprite_canvas.celebrate = True
+        self._sprite_canvas.update()
+        QTimer.singleShot(2200, self._finish_celebration)
+
+    def _finish_celebration(self):
+        self._sprite_canvas.celebrate = False
+        self._sprite_canvas.update()
+
+    def _movie_for(self, key):
+        px = min(320, round(self._pet_size * self.devicePixelRatioF()))
+        if px != self._render_px:
+            self._sprite_canvas.set_movie(None)
+            self._movies.clear()
+            self._render_px = px
+        if key not in self._movies:
+            path = skins.path(self.skin, key)
+            if not path.exists():
+                return self._movie_for("idle") if key != "idle" else None
+            movie = QMovie(str(path))
+            movie.setScaledSize(QSize(px, px))
+            movie.setCacheMode(QMovie.CacheMode.CacheAll)
+            if key == "sleep":
+                movie.setSpeed(55)
+            self._movies[key] = movie
+            if len(self._movies) > 2:
+                self._movies.popitem(last=False)
+        self._movies.move_to_end(key)
+        return self._movies[key]
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_effective_sprite()
+
+    def event(self, event):
+        if event.type() == event.Type.DevicePixelRatioChange and hasattr(self, "_movies"):
+            self._apply_effective_sprite()
+        return super().event(event)
+
+    def set_pet_size(self, pet_size: int) -> None:
+        self._pet_size = max(88, min(260, int(pet_size)))
+        self._sprite_canvas.setFixedSize(self._pet_size, self._pet_size)
+        self.setFixedSize(self._pet_size + 42, self._pet_size + 44)
+        self._apply_effective_sprite()
+        self.update()
+
+    def set_sleep_timeout(self, seconds: int) -> None:
+        self._sleep_timer.setInterval(max(30, int(seconds)) * 1000)
+        self.touch_activity()
+
+    def touch_activity(self) -> None:
+        if self._is_sleeping:
+            self._is_sleeping = False
+            self._sprite_canvas.anim_state = self._core_state
+            self._apply_effective_sprite()
+        self._sleep_timer.start()
+
+    def set_core_state(self, state: str) -> None:
+        if state not in ("idle", "listening", "thinking", "speaking", "dragging"):
+            state = "idle"
+        self._core_state = state
+        self._sprite_canvas.anim_state = state
+        if state != "idle":
+            self._is_sleeping = False
+            self._sleep_timer.stop()
+        else:
+            self._sleep_timer.start()
+        self._apply_effective_sprite()
+
+    def set_activity_mood(self, mood: str) -> None:
+        if mood not in ("normal", "coding", "surprised"):
+            mood = "normal"
+        self._activity_mood = mood
+        if self._core_state == "idle" and not self._is_sleeping:
+            self._apply_effective_sprite()
+
+    def flash_surprised(self, duration_ms: int = 3500) -> None:
+        prev = self._activity_mood
+        self._activity_mood = "surprised"
+        self._apply_effective_sprite()
+        QTimer.singleShot(duration_ms, lambda: self.set_activity_mood(prev))
+
+    def show_bubble(self, text: str, duration_ms: int = 3200) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            self._bubble.hide()
+            return
+        if len(clean) > 36:
+            clean = clean[:33] + "..."
+        self._bubble.setText(clean)
+        self._bubble.adjustSize()
+        self._bubble.show()
+        if duration_ms > 0:
+            self._bubble_timer.start(duration_ms)
+        else:
+            self._bubble_timer.stop()
+
+    def set_ghost_mode(self, enabled: bool) -> None:
+        if enabled == self._is_ghost:
+            return
+        self._is_ghost = enabled
+        if enabled:
+            self._pre_ghost_pos = self.pos()
+            screen = QGuiApplication.screenAt(self.pos()) or QGuiApplication.primaryScreen()
+            if screen is not None:
+                geo = screen.geometry()
+                dock_x = geo.right() - self.width() - 12
+                dock_y = geo.bottom() - self.height() - 12
+                self.move(dock_x, dock_y)
+            self.setWindowOpacity(0.28)
+            self._bubble.hide()
+        else:
+            self.setWindowOpacity(1.0)
+            if self._pre_ghost_pos is not None:
+                self.move(self._pre_ghost_pos)
+                self._pre_ghost_pos = None
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._sprite_canvas.hovered = True
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._sprite_canvas.hovered = False
+        super().leaveEvent(event)
+
+    def _enter_sleep(self) -> None:
+        if self._core_state == "idle":
+            self._is_sleeping = True
+            self._sprite_canvas.anim_state = "sleep"
+            self._apply_effective_sprite()
+            self.show_bubble("Zzz...", duration_ms=2500)
+
+    def _resolve_sprite_key(self) -> str:
+        if self._is_dragging:
+            return "dragging"
+        if self._core_state != "idle":
+            return self._core_state
+        if self._is_sleeping:
+            return "sleep"
+        if self._activity_mood in ("coding", "surprised"):
+            return self._activity_mood
+        return "idle"
+
+    def _apply_effective_sprite(self) -> None:
+        key = self._resolve_sprite_key()
+        movie = self._movie_for(key)
+        self._sprite_canvas.set_movie(movie)
+
+    def place_default_position(self, saved_x: int = -1, saved_y: int = -1) -> None:
+        screens = QGuiApplication.screens()
+        if saved_x >= 0 and saved_y >= 0:
+            pt = QPoint(saved_x, saved_y)
+            for scr in screens:
+                if scr.availableGeometry().contains(pt):
+                    self.move(pt)
+                    return
+
+        primary = QGuiApplication.primaryScreen()
+        if primary is not None:
+            avail = primary.availableGeometry()
+            x = avail.right() - self.width() - 28
+            y = avail.bottom() - self.height() - 28
+            self.move(x, y)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        self.touch_activity()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_global = event.globalPosition().toPoint()
+            self._drag_offset = self._press_global - self.frameGeometry().topLeft()
+            self._is_dragging = False
+            event.accept()
+        elif event.button() == Qt.MouseButton.RightButton:
+            self.right_clicked.emit()
+            event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._press_global is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            curr = event.globalPosition().toPoint()
+            if not self._is_dragging:
+                if math.hypot(curr.x() - self._press_global.x(), curr.y() - self._press_global.y()) >= 6:
+                    self._is_dragging = True
+                    self._apply_effective_sprite()
+            if self._is_dragging:
+                self.move(curr - self._drag_offset)
+            event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._press_global is not None:
+            was_dragging = self._is_dragging
+            self._press_global = None
+            self._is_dragging = False
+            self._apply_effective_sprite()
+            if was_dragging:
+                pos = self.pos()
+                self.position_changed.emit(pos.x(), pos.y())
+            else:
+                self.left_clicked.emit()
+            event.accept()
+
+    def _position_hide_btn(self) -> None:
+        if hasattr(self, "_hide_btn") and hasattr(self, "_sprite_canvas"):
+            g = self._sprite_canvas.geometry()
+            if g.width() > 20:
+                x = max(4, min(self.width() - self._hide_btn.width() - 4, g.right() - self._hide_btn.width() + 2))
+                y = max(4, g.top() + 4)
+            else:
+                x = max(4, self.width() - self._hide_btn.width() - 8)
+                y = 8
+            self._hide_btn.move(x, y)
+            self._hide_btn.raise_()
+
+    def _maybe_hide_btn(self) -> None:
+        if hasattr(self, "_hide_btn"):
+            if not self.underMouse() and not self._hide_btn.underMouse():
+                self._sprite_canvas.hovered = False
+                self._hide_btn.hide()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._position_hide_btn()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        super().enterEvent(event)
+        self._hide_btn_timer.stop()
+        self._sprite_canvas.hovered = True
+        self._position_hide_btn()
+        self._hide_btn.show()
+        self._hide_btn.raise_()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        self._hide_btn_timer.start()

@@ -1,0 +1,85 @@
+name: Build & Release Windows DesktopPetAI Setup (.exe)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller pytest
+
+      - name: Run full unit & integrity test suite
+        run: python -m pytest -v
+
+      - name: Download & bundle offline faster-whisper tiny model
+        run: python build/download_whisper_tiny.py
+
+      - name: Build all-in-one PyInstaller bundle
+        run: |
+          pyinstaller --noconfirm --clean --onedir --windowed `
+            --name DesktopPetAI `
+            --add-data "assets;assets" `
+            --icon=assets/icon.ico `
+            --paths "." `
+            --hidden-import=google.genai `
+            --hidden-import=PySide6.QtNetwork `
+            --hidden-import=mss.windows `
+            --hidden-import=pynput.keyboard._win32 `
+            --hidden-import=pynput.mouse._win32 `
+            --hidden-import=sounddevice `
+            --hidden-import=edge_tts `
+            --hidden-import=faster_whisper `
+            --hidden-import=ctranslate2 `
+            --hidden-import=onnxruntime `
+            --hidden-import=openwakeword `
+            --collect-all=faster_whisper `
+            --collect-all=ctranslate2 `
+            --collect-all=rapidocr `
+            --collect-all=onnxruntime `
+            --collect-data=openwakeword `
+            src/main.py
+
+      - name: Compile all-in-one Windows Setup Installer (Inno Setup)
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "build\installer.iss"
+          if (-not (Test-Path "dist\DesktopPetAI-Setup.exe")) {
+            throw "DesktopPetAI-Setup.exe was not generated!"
+          }
+
+      - name: Upload DesktopPetAI-Setup.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopPetAI-Windows-Installer
+          path: dist/DesktopPetAI-Setup.exe
+
+      - name: Publish GitHub Release (on version tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/DesktopPetAI-Setup.exe
+          generate_release_notes: true

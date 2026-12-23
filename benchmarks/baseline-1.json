@@ -1,0 +1,41 @@
+{
+  "version": "1.1.0",
+  "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.14",
+  "qt": "6.12.1",
+  "backend": "offscreen",
+  "cores": 5,
+  "scale": 1.0,
+  "phases": {
+    "idle": {
+      "seconds": 8.0,
+      "cpu_one_core_pct": 0.722,
+      "mean_rss_mib": 83.11,
+      "max_sampled_rss_mib": 83.11
+    },
+    "all_states": {
+      "seconds": 14.4,
+      "cpu_one_core_pct": 3.426,
+      "mean_rss_mib": 103.4,
+      "max_sampled_rss_mib": 115.72
+    },
+    "idle_after_cycle": {
+      "seconds": 7.6,
+      "cpu_one_core_pct": 0.802,
+      "mean_rss_mib": 115.72,
+      "max_sampled_rss_mib": 115.72
+    },
+    "sleep": {
+      "seconds": 8.0,
+      "cpu_one_core_pct": 0.751,
+      "mean_rss_mib": 115.72,
+      "max_sampled_rss_mib": 115.72
+    },
+    "hidden": {
+      "seconds": 5.0,
+      "cpu_one_core_pct": 0.393,
+      "mean_rss_mib": 115.72,
+      "max_sampled_rss_mib": 115.72
+    }
+  }
+}
