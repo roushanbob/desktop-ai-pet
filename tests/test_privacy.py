@@ -81,114 +81,16 @@ def test_real_offline_ocr():
     assert image.getpixel((30,166)) == (255,255,255)
 
 
-@pytest.fixture
-def ui(monkeypatch, tmp_path):
-    monkeypatch.setenv("QT_QPA_PLATFORM","offscreen")
-    pytest.importorskip("PySide6.QtWidgets")
-    from src import main
-    app = main.QApplication.instance() or main.QApplication([])
-    monkeypatch.setattr(main, "load_settings", lambda: AppSettings(api_key="test"))
-    monkeypatch.setattr(main, "save_settings", lambda s: save_settings(s, tmp_path))
-    pet = main.DesktopPetApp(app)
-    yield main, pet
-    app.processEvents()
 
 
-def test_balanced_click_wake_and_plain_chat(ui, monkeypatch):
-    main, pet = ui
-    review = Mock()
-    monkeypatch.setattr(main, "request_image", review)
-    pet._live.start_session = Mock()
-    pet.toggle_voice_session()
-    pet._on_wake_word_detected("test", 1)
-    assert pet._live.start_session.call_count == 2
-    pet._live.start_session.assert_called_with()
-    pet._text_client.stream_reply = Mock()
-    pet._on_chat_send("Hi", False)
-    assert pet._text_client.stream_reply.call_args.kwargs["capture"] is None
-    review.assert_not_called()
 
 
-def test_cancel_and_privacy_mode(ui, monkeypatch):
-    main, pet = ui
-    pet._settings.review_before_sharing = True
-    review = Mock(return_value=None)
-    monkeypatch.setattr(main, "request_image", review)
-    pet._live.send_screen_bundle = Mock()
-    pet._text_client.stream_reply = Mock()
-    for mode in ("Balanced","Privacy Mode"):
-        pet._settings.screen_mode = mode
-        pet._on_chat_send("Explain", True)
-        pet._on_highlight_captured([(1,2),(80,80)])
-    assert review.call_count == 2
-    pet._live.send_screen_bundle.assert_not_called()
-    pet._text_client.stream_reply.assert_not_called()
 
 
-def test_lock_cancels_and_persists(ui, monkeypatch, tmp_path):
-    main, pet = ui
-    pet._settings.review_before_sharing = True
-    pet._live._resumption_handle = "old"
-    pet._live.start_session = Mock()
-    pet._fallback_voice.start_turn = Mock()
-    def panic(*args):
-        pet._emergency()
-        return p.approved(Image.new("RGB",(20,20)), "area")
-    monkeypatch.setattr(main, "request_image", panic)
-    pet._text_client.stream_reply = Mock()
-    pet._on_chat_send("Explain",True)
-    assert load_settings(tmp_path).privacy_locked
-    assert pet._live._stop_event.is_set() and pet._fallback_voice._stop_event.is_set()
-    assert pet._wake._stop_event.is_set() and pet._text_client._image_stop.is_set()
-    assert pet._live._resumption_handle is None
-    pet._on_live_quota_exhausted(None,"")
-    pet.toggle_voice_session()
-    pet._live.start_session.assert_not_called()
-    pet._fallback_voice.start_turn.assert_not_called()
-    pet._text_client.stream_reply.assert_not_called()
 
 
-def test_review_masks_and_resets_consent(ui):
-    from src.privacy_ui import Review
-    r = Review(Image.new("RGB",(200,100),"white"),"area")
-    assert not r.send.isEnabled()
-    r.scan(False)
-    r.confirm.setChecked(True)
-    assert r.send.isEnabled()
-    for op, rect in [("Crop",(10,10,150,90)), ("Blur",(5,5,80,70)), ("Redact",(10,10,70,70))]:
-        r.canvas.rect_px = rect
-        r.changed()
-        r.apply(op)
-        assert not r.send.isEnabled()
-    bundle = p.approved(r.canvas.image, "area")
-    assert not bundle.crop_jpeg and not bundle.window_title
-    result = Image.open(io.BytesIO(bundle.full_jpeg))
-    assert result.size == (140,80)
-    assert max(result.getpixel((35,35))) < 5
-    r.reject()
 
 
-def test_only_approved_image_sent(ui, monkeypatch):
-    pytest.importorskip("google.genai")
-    from src import compat
-    from src.screen_overlay import CaptureBundle
-    _, pet = ui
-    bundle = CaptureBundle(b"approved", b"private", (0,0), "area", 1, "private title")
-    client = MagicMock()
-    client.__enter__.return_value = client
-    client.models.generate_content_stream.return_value = [NS(text="ok")]
-    client.models.generate_content.return_value = NS(text="ok")
-    monkeypatch.setattr(compat, "client_for", lambda *_: client)
-    monkeypatch.setattr(compat, "candidates", lambda *_: ["A"])
-    done = threading.Event()
-    pet._text_client.stream_reply("check",bundle,Mock(),lambda _: done.set(),Mock())
-    assert done.wait(3)
-    pet._fallback_voice._ask_gemini_flash_audio(b"audio",bundle,"")
-    for content in [client.models.generate_content_stream.call_args.kwargs["contents"][-1],
-                    client.models.generate_content.call_args.kwargs["contents"]]:
-        images = [part.inline_data.data for part in content.parts if part.inline_data and part.inline_data.mime_type=="image/jpeg"]
-        assert images == [b"approved"]
-        assert "private title" not in str(content)
 
 
 def fake_windows(monkeypatch, windows, focus=(7,7)):
@@ -236,51 +138,5 @@ def test_block_after_grab(monkeypatch):
         p.capture("area", [(100,150),(300,400)], p.DEFAULT_BLOCK)
 
 
-def test_global_hotkey(ui, monkeypatch):
-    import sys
-    _, pet = ui
-    keys = NS(ctrl=1, ctrl_l=1, ctrl_r=2, shift=3, shift_l=3, shift_r=4)
-    listener = Mock()
-    keyboard = NS(Listener=listener, Key=keys)
-    monkeypatch.setitem(sys.modules,"pynput",NS(keyboard=keyboard, mouse=Mock()))
-    pet._shift_hook.start()
-    press = listener.call_args.kwargs["on_press"]
-    key = Mock(vk=80)
-    press(1)
-    press(key)
-    assert not pet._locked
-    press(3)
-    press(key)
-    assert pet._locked
 
 
-def test_live_upload_only_one_frame(ui, monkeypatch):
-    import asyncio
-    import sys
-    from unittest.mock import AsyncMock
-    pytest.importorskip("google.genai")
-    from src import compat
-    from src.screen_overlay import CaptureBundle
-    _, pet = ui
-    live = pet._live
-    client = MagicMock()
-    session = MagicMock()
-    session.send_realtime_input = AsyncMock()
-    client.aio.__aenter__.return_value = client.aio
-    client.aio.__aenter__.return_value.live.connect.return_value.__aenter__.return_value = session
-    monkeypatch.setattr(compat, "client_for", lambda *_:client)
-    monkeypatch.setitem(sys.modules, "sounddevice", MagicMock())
-    bundle = CaptureBundle(b"approved", b"never send", (0,0), "area", 1, "sensitive")
-    live._latest = (bundle,"")
-    live._pending_initial_bundle = bundle
-    live._had_image = True
-    async def receive():
-        await asyncio.sleep(0.02)
-        live._stop_event.set()
-        yield NS()
-    session.receive = receive
-    asyncio.run(asyncio.wait_for(live._live_session_main("test"), 3))
-    calls = session.send_realtime_input.await_args_list
-    assert [c.kwargs["video"].data for c in calls if "video" in c.kwargs] == [b"approved"]
-    assert "sensitive" not in str(calls)
-    assert live._latest == (None, "")

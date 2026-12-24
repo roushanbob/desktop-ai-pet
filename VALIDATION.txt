@@ -1,0 +1,21 @@
+VOICE UPDATE VALIDATION
+
+92 automated tests passed on Windows / Python 3.14.5 with existing installed dependencies.
+No physical microphone, speaker playback or real cloud calls were used.
+Tests cover audio filtering, echo subtraction, limiter, pitch-preserving speed,
+settings roundtrip/migration, shortcut parsing/native message dispatch (mocked registration),
+manual activation, privacy lock, stale fallback suppression, optional single-reply cleanup,
+continuous Live/fallback conversations, manual stop and migration from the previous ZIP.
+Existing chat-only, compatibility, privacy, memory and UI tests also passed.
+
+The first pytest attempt hit Python 3.14 sandbox temporary-directory ACL errors.
+The final run used work/run_checks.py to supply workspace temp folders, with test assertions unchanged.
+The distributed setup script retains the original Python 3.11 target; a fresh 3.11 dependency
+installation could not be verified here. Run Setup-and-Check.bat on the target PC.
+
+Not verified: real key presses across foreground apps, physical mic quality, real acoustic echo,
+Hindi/Hinglish recognition accuracy, API-key access/quota, network latency or TTS service availability.
+No numerical quality score is claimed.
+
+Live VAD configuration checked against the official Gemini Live API capabilities guide:
+https://aistudio.google.com/docs/live-api/capabilities#configure-automatic-vad

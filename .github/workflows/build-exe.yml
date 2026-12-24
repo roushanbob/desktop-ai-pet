@@ -12,6 +12,7 @@ permissions:
 jobs:
   build-windows-installer:
     runs-on: windows-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -30,6 +31,8 @@ jobs:
           pip install pyinstaller pytest
 
       - name: Run full unit & integrity test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m pytest -v
 
       - name: Build all-in-one PyInstaller bundle

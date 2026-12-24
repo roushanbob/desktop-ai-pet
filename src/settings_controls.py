@@ -158,39 +158,3 @@ def add_presets(layout, editor, prompt, options):
     layout.addLayout(row)
 
 
-def reminder_picker(layout, editor):
-    now = QDateTime.currentDateTime().addSecs(3600)
-    row = QHBoxLayout()
-    date = QDateEdit(now.date())
-    date.setCalendarPopup(True)
-    date.setDisplayFormat("dd MMM yyyy")
-    date.setMinimumDate(QDateTime.currentDateTime().date())
-    hour = Choice(now.time().hour(), range(24), lambda n:f"{n:02d}")
-    minute = Choice(now.time().minute(), range(60), lambda n:f"{n:02d}")
-    for widget in (date, hour, QLabel(":"), minute):
-        row.addWidget(widget)
-    layout.addLayout(row)
-    row = QHBoxLayout()
-    message = QLineEdit()
-    message.setMaxLength(123)
-    message.setPlaceholderText("Reminder message")
-    add = QPushButton("Add reminder")
-    def insert():
-        if not message.text().strip():
-            message.setFocus()
-            return
-        stamp = QDateTime(date.date(), now.time())
-        time = stamp.time()
-        time.setHMS(hour.value(), minute.value(), 0)
-        stamp.setTime(time)
-        if stamp <= QDateTime.currentDateTime():
-            QMessageBox.warning(editor, "Reminder", "Choose a future date and time.")
-            return
-        editor.appendPlainText(stamp.toString("yyyy-MM-dd HH:mm")+" "+message.text().strip())
-        message.clear()
-    add.clicked.connect(insert)
-    message.returnPressed.connect(insert)
-    row.addWidget(message, 1)
-    row.addWidget(add)
-    layout.addLayout(row)
-    return date, hour, minute, message, add

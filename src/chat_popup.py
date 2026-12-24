@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import html
 from src.memory import command
-from src.companion import local_command
 import re
 from datetime import datetime
 from typing import Optional
@@ -386,19 +385,6 @@ class ChatPopup(QWidget):
             )
             qa_grid.addWidget(btn, idx // 2, idx % 2)
         body.addLayout(qa_grid)
-        daily_row = QHBoxLayout()
-        daily_row.setSpacing(5)
-        for label, prompt in (("Today", "/today"), ("Notes", "/notes"), ("Timer", "/timer"),
-                              ("Simplify", "Explain the last answer in simpler words."),
-                              ("Example", "Give a different everyday example for the last answer.")):
-            button = QPushButton(label, card)
-            button.setObjectName("QuickBtn")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setToolTip(prompt)
-            button.clicked.connect(lambda checked=False, p=prompt: self._daily_action(p))
-            daily_row.addWidget(button)
-        body.addLayout(daily_row)
-
         # Native ScrollArea for true rounded chat bubbles
         self._scroll = QScrollArea(card)
         self._scroll.setObjectName("ChatScroll")
@@ -582,11 +568,6 @@ class ChatPopup(QWidget):
             ),
         )
 
-    def _daily_action(self, prompt):
-        self._screen_btn.setChecked(False)
-        if not prompt.startswith("/"):
-            self.append_user_message(prompt)
-        self.send_text_requested.emit(prompt, False)
 
     def _trigger_quick_action(self, label: str, prompt: str) -> None:
         self._screen_btn.setChecked(False)
@@ -598,7 +579,7 @@ class ChatPopup(QWidget):
         if not text:
             return
         self._input.clear()
-        if command(text) or local_command(text):
+        if command(text):
             self._screen_btn.setChecked(False)
             self.send_text_requested.emit(text, False)
             return

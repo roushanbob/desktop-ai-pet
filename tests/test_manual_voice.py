@@ -1,0 +1,192 @@
+"""Manual activation, profile migration and real-time shutdown regressions.
+
+No microphone, generated speech or cloud requests are used.
+"""
+import asyncio
+import ctypes
+import json
+import threading
+import time
+from ctypes import wintypes
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, MagicMock, AsyncMock
+
+import pytest
+from src.config import AppSettings, load_settings, save_settings
+from src.hotkeys import GlobalHotkeys, parse_shortcut
+from src import main, compat
+
+
+def test_profile_migrates_echo_safety_once(tmp_path):
+    (tmp_path / 'settings.json').write_text(json.dumps({'barge_in_enabled': True, 'wake_word_enabled': True}))
+    settings = load_settings(tmp_path)
+    assert not settings.barge_in_enabled and not settings.voice_one_turn
+    assert not hasattr(settings, 'wake_word_enabled')
+    settings.barge_in_enabled = True
+    save_settings(settings, tmp_path)
+    assert load_settings(tmp_path).barge_in_enabled
+
+
+def test_previous_zip_upgrades_to_continuous_once(tmp_path):
+    (tmp_path / 'settings.json').write_text(json.dumps({
+        'voice_controls_version': 1, 'voice_one_turn': True,
+        'live_idle_timeout_seconds': 45, 'voice_pause_ms': 900,
+    }))
+    settings = load_settings(tmp_path)
+    assert not settings.voice_one_turn and settings.live_idle_timeout_seconds == 0
+    assert settings.voice_pause_ms == 900 and settings.voice_controls_version == 2
+    settings.voice_one_turn = True  # A later explicit choice still persists.
+    save_settings(settings, tmp_path)
+    assert load_settings(tmp_path).voice_one_turn
+
+
+def test_fallback_continues_until_manual_stop(monkeypatch):
+    from src.voice_fallback import FallbackVoiceManager
+    voice = FallbackVoiceManager(AppSettings(api_key='test'))
+    monkeypatch.setattr(voice, '_record_utterance_wav', lambda: b'fake-recording')
+    monkeypatch.setattr(voice, '_ask_gemini_flash_audio', lambda *_: 'Namaste')
+    replies = []
+    def speak(text):
+        replies.append(text)
+        if len(replies) == 2:
+            voice.stop()
+    monkeypatch.setattr(voice, '_speak_text', speak)
+    voice._run_turn(None, '')
+    assert replies == ['Namaste', 'Namaste']
+    assert not voice.is_active()
+
+
+def test_hotkey_repeat_conflict_dispatch_and_cleanup():
+    app = main.QApplication.instance() or main.QApplication([])
+    hotkeys = GlobalHotkeys(app)
+    api = hotkeys.api = Mock()
+    api.RegisterHotKey.side_effect = [True, False]
+    callback = Mock()
+    try:
+        errors = hotkeys.register([('Ctrl+Shift+V', callback), ('Ctrl+Shift+H', Mock())])
+        assert len(errors) == 1
+        assert api.RegisterHotKey.call_args_list[0].args == (None, 0x5600, 0x4006, ord('V'))
+        message = wintypes.MSG()
+        message.message, message.wParam = 0x0312, 0x5600
+        assert hotkeys.nativeEventFilter(b'windows_generic_MSG', ctypes.addressof(message)) == (True, 0)
+        app.processEvents()
+        callback.assert_called_once()
+        hotkeys.clear()
+        api.UnregisterHotKey.assert_called_once_with(None, 0x5600)
+        assert not hotkeys.callbacks
+    finally:
+        hotkeys.close()
+
+
+@pytest.mark.parametrize('key', ['V', 'Ctrl+A+B', 'Win+V', 'Ctrl+F13'])
+def test_bad_shortcuts(key):
+    with pytest.raises(ValueError):
+        parse_shortcut(key)
+
+
+def test_click_toggle_and_stale_fallback(monkeypatch):
+    monkeypatch.setattr(main, 'load_settings', lambda: AppSettings(api_key='test'))
+    monkeypatch.setattr(main, 'save_settings', lambda *_: None)
+    app = main.QApplication.instance() or main.QApplication([])
+    owner = main.DesktopPetApp(app)
+    owner.register_shortcuts = Mock()
+    owner.live.start_session = Mock()
+    owner.live.stop_session = Mock()
+    owner.live.is_active = Mock(return_value=False)
+    owner.fallback.start_turn = Mock()
+    try:
+        owner.start()
+        owner.live.start_session.assert_not_called()
+        assert not owner._voice_requested
+        owner._pet.left_clicked.emit()
+        owner.live.start_session.assert_called_once()
+        assert owner._voice_requested
+        owner.live.is_active.return_value = True
+        owner.toggle_voice()
+        assert not owner._voice_requested
+        owner.start_fallback()  # A queued quota signal after OFF must not reopen mic.
+        owner.fallback.start_turn.assert_not_called()
+        owner.live.is_active.return_value = False
+        owner.toggle_lock()
+        owner.toggle_voice()
+        assert owner.live.start_session.call_count == 1
+    finally:
+        owner.shutdown()
+
+
+def test_settings_audio_and_fast_vad(monkeypatch):
+    from src import audio_quality
+    monkeypatch.setattr(audio_quality, 'devices', lambda: [(1, 'USB microphone')])
+    app = main.QApplication.instance() or main.QApplication([])
+    dialog = main.SettingsDialog(AppSettings())
+    try:
+        dialog.audio.device.setCurrentIndex(1)
+        dialog.audio.mode.setCurrentText('Noisy Room')
+        dialog.pause.setValue(800)
+        settings = dialog.build_updated_settings()
+        assert settings.mic_name == 'USB microphone'
+        assert not settings.barge_in_enabled and not settings.voice_one_turn
+        vad = compat.live_config(settings)['realtime_input_config']['automatic_activity_detection']
+        assert vad['silence_duration_ms'] == 800 and vad['prefix_padding_ms'] == 200
+        assert vad['start_of_speech_sensitivity'] == 'START_SENSITIVITY_LOW'
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize('one_turn', [True, False])
+def test_live_reply_and_manual_stop_release_mic(monkeypatch, one_turn):
+    from src import gemini_live as live, audio_quality
+    closed, written, sent = [], [], []
+    callbacks = []
+
+    class FakeStream:
+        def __init__(self, factory, **kw):
+            self.kw = kw
+            self.stop = threading.Event()
+            self.thread = None
+        def __enter__(self):
+            callback = self.kw.get('callback')
+            if callback:
+                def capture():
+                    while not self.stop.wait(.01):
+                        callback(bytes(2048), 1024, None, None)
+                self.thread = threading.Thread(target=capture)
+                self.thread.start()
+            return self
+        def write(self, data):
+            written.append(len(data))
+        def __exit__(self, *args):
+            self.stop.set()
+            if self.thread:
+                self.thread.join(1)
+                closed.append(True)
+
+    session = MagicMock()
+    async def send(**kwargs):
+        sent.append(kwargs)
+    session.send_realtime_input = send
+    async def receive():
+        yield NS(server_content=NS(model_turn=NS(parts=[NS(inline_data=NS(data=bytes(2400)))])))
+        await asyncio.sleep(.12)
+        yield NS(server_content=NS(turn_complete=True))
+        await asyncio.sleep(10)
+    session.receive = receive
+    client = MagicMock()
+    client.aio.__aenter__.return_value = client.aio
+    client.aio.live.connect.return_value.__aenter__.return_value = session
+    monkeypatch.setattr(compat, 'client_for', lambda _: client)
+    monkeypatch.setattr(live, 'Stream', FakeStream)
+    monkeypatch.setattr(live, 'SPEAKER_ECHO_TAIL_SECONDS', .15)
+    monkeypatch.setattr(audio_quality, 'Cleaner', lambda *a: NS(echo=None, active=False, process=lambda b: b))
+    manager = live.GeminiLiveManager(AppSettings(api_key='test', voice_one_turn=one_turn))
+    async def run():
+        task = asyncio.create_task(manager._live_session_main('fake-model'))
+        if not one_turn:
+            await asyncio.sleep(.5)
+            assert not task.done(), 'Continuous voice stopped after one reply'
+            assert not closed, 'Mic closed before manual stop'
+            manager.stop_session()
+        await asyncio.wait_for(task, 3)
+    asyncio.run(run())
+    assert closed == [True] and sum(written) == 2400
+    assert sent and all(not any(item['audio'].data) for item in sent)

@@ -13,7 +13,7 @@ if errorlevel 1 goto failed
 "%PY%" -m pip check
 if errorlevel 1 goto failed
 echo Checking audio, voice detection and keyboard handling...
-"%PY%" -m pytest -q -rs tests/test_reliability.py tests/test_audio_quality.py tests/test_dictation23.py::test_keyboard_repeat
+"%PY%" -m pytest -q -rs tests
 if errorlevel 1 goto failed
 echo Checks passed. Start the pet with .venv\Scripts\python.exe -m src.main
 pause

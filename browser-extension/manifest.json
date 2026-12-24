@@ -1,9 +1,0 @@
-{
- "manifest_version":3,
- "name":"Desktop AI Pet • Queue",
- "version":"3.1.2",
- "permissions":["activeTab","scripting"],
- "host_permissions":["http://127.0.0.1/*"],
- "action":{"default_popup":"pair.html"},
- "background":{"service_worker":"worker.js"}
-}

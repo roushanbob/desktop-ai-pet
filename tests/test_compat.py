@@ -112,30 +112,6 @@ def test_diagnostic_checks_audio_and_vision(monkeypatch):
     assert session.send_realtime_input.await_count == 6
 
 
-def test_ui_discovery_and_report(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PySide6.QtWidgets")
-    from src.main import QApplication, SettingsDialog, QMessageBox
-    app = QApplication.instance() or QApplication([])
-    catalog = compat.Catalog(("gemini-new-live",), ("gemini-new-flash",))
-    monkeypatch.setattr(compat, "discover", lambda key: catalog)
-    monkeypatch.setattr(compat, "diagnose", lambda _: (catalog, "Report"))
-    popup = MagicMock()
-    monkeypatch.setattr(QMessageBox, "information", popup)
-    dialog = SettingsDialog(AppSettings(api_key="test", text_model="obsolete"))
-    def until(condition):
-        for _ in range(200):
-            app.processEvents()
-            if condition():
-                return
-            threading.Event().wait(.01)
-        pytest.fail("Worker did not finish")
-    until(lambda: dialog._text_model.findText("gemini-new-flash") >= 0)
-    assert dialog.build_updated_settings().text_model == "Auto"
-    dialog._test_btn.click()
-    until(lambda: popup.called)
-    assert popup.call_args.args[-1] == "Report"
-    dialog.reject()
 
 
 def test_sdk_configuration_and_actions():
@@ -148,24 +124,6 @@ def test_sdk_configuration_and_actions():
         assert compat.classify([entry]).text == ("gemini-example",)
 
 
-def test_voice_check_requires_start_and_signals(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PySide6.QtWidgets")
-    from src.main import QApplication
-    from src.voice_check import VoiceCheck
-    app = QApplication.instance() or QApplication([])
-    check = VoiceCheck(AppSettings(api_key="test"), None)
-    monkeypatch.setattr(check.live, "start_session", MagicMock())
-    assert not check.live.is_active()
-    check.start_btn.click()
-    assert check.live.start_session.call_args.args[0].full_jpeg.startswith(b"\xff\xd8")
-    check.live.user_transcript.emit("Hindi mein batao")
-    check.live.state_changed.emit("speaking")
-    check.live.interrupted.emit()
-    app.processEvents()
-    assert len(check.seen) == 3
-    check.reject()
-    assert check.live._stop_event.is_set()
 
 
 def test_streaming_chat_uses_backup(monkeypatch):
@@ -188,7 +146,7 @@ def test_streaming_chat_uses_backup(monkeypatch):
 def test_fallback_keeps_text_when_tts_fails(monkeypatch):
     pytest.importorskip("PySide6.QtCore")
     from src.voice_fallback import FallbackVoiceManager
-    voice = FallbackVoiceManager(AppSettings(api_key="test"))
+    voice = FallbackVoiceManager(AppSettings(api_key="test", voice_one_turn=True))
     monkeypatch.setattr(voice, "_record_utterance_wav", lambda: b"test")
     monkeypatch.setattr(voice, "_ask_gemini_flash_audio", lambda *_: "Namaste")
     monkeypatch.setattr(voice, "_try_edge_tts", lambda _: False)

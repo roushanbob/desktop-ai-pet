@@ -8,7 +8,7 @@ set "RESULT=0"
 if errorlevel 1 set "RESULT=1"
 "%PY%" -m src.device_check
 if errorlevel 1 set "RESULT=1"
-"%PY%" -m pytest -q -rs tests/test_reliability.py tests/test_audio_quality.py tests/test_dictation23.py::test_keyboard_repeat tests/test_dictation23.py::test_unicode_events tests/test_pc_plus.py::test_audio
+"%PY%" -m pytest -q -rs tests
 if errorlevel 1 set "RESULT=1"
 if "%RESULT%"=="1" echo Review FAIL or error messages above.
 pause

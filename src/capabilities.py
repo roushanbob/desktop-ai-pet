@@ -31,7 +31,7 @@ def inventory(settings, directory):
         names = [k.removesuffix("_enabled").replace("_", " ") for k, v in switches.items() if v is state]
         lines.append(("ON" if state else "OFF") + " (settings): " + ", ".join(names))
     if settings.privacy_locked:
-        lines.append("Privacy lock active. PC commands blocked.")
+        lines.append("Privacy lock active. Microphone and screen sharing blocked.")
     if not settings.effective_api_key():
         lines.append("Gemini key missing. Cloud chat and voice unavailable.")
     return "\n".join(lines)

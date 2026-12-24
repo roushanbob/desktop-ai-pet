@@ -261,7 +261,7 @@ class PetWindow(QWidget):
         self._hide_btn = QPushButton("×", self)
         self._hide_btn.setFixedSize(22, 22)
         self._hide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hide_btn.setToolTip("Hide pet (say wake word or press shortcut to bring back)")
+        self._hide_btn.setToolTip("Hide pet (Ctrl+Shift+H or tray menu to show again)")
         self._hide_btn.setStyleSheet(
             "QPushButton { background-color: rgba(17, 18, 21, 215); color: #E2E8F0; "
             "border: 1px solid rgba(148, 163, 184, 140); border-radius: 11px; "
