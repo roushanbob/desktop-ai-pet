@@ -219,3 +219,59 @@ def test_no_sampling_when_disabled_or_locked(ui,monkeypatch):
     pet._emergency()
     pet._coach_tick()
     reader.assert_not_called()
+
+
+def test_daily_local_commands(ui, tmp_path):
+    main, pet = ui
+    pet._text_client.stream_reply = Mock()
+    pet._review = Mock()
+    for text in ("Note kar le Buy milk", "add task Call Mom", "aaj kya karna hai",
+                 "kal 8 baje yaad dilana", "shaam", "message Walk", "/today", "/notes"):
+        pet._on_chat_send(text, True)
+    s = load_settings(tmp_path)
+    assert s.daily_notes == ["Buy milk"]
+    assert "Buy milk" not in s.build_system_instruction()
+    assert s.tasks[0].endswith("Call Mom")
+    assert s.reminders.endswith("20:00 Walk")
+    pet._collect_pc_text("mera pehla ")
+    pet._collect_pc_text("task complete ho gaya")
+    pet._finish_pc_text()
+    pet._on_chat_send("/delnote 1", False)
+    assert not load_settings(tmp_path).daily_notes
+    assert not load_settings(tmp_path).tasks
+    pet._review.assert_not_called()
+    pet._text_client.stream_reply.assert_not_called()
+
+
+def test_failed_daily_save(ui, monkeypatch):
+    main, pet = ui
+    monkeypatch.setattr(main, "save_settings", Mock(side_effect=OSError()))
+    pet._chat.append_system_note = Mock()
+    for text in ("note kar le milk", "add task Test", "10 min baad tea yaad dilana"):
+        pet._on_chat_send(text, False)
+        assert "could not" in pet._chat.append_system_note.call_args.args[0].lower()
+    assert not pet._settings.tasks and not pet._settings.daily_notes and not pet._settings.reminders
+
+
+def test_daily_buttons_without_screen(ui):
+    main, pet = ui
+    pet._review = Mock()
+    pet._text_client.stream_reply = Mock()
+    buttons = {btn.text():btn for btn in pet._chat.findChildren(main.QPushButton,"QuickBtn")}
+    for text in ("Today", "Notes", "Timer", "Simplify", "Example"):
+        pet._chat._screen_btn.setChecked(True)
+        buttons[text].click()
+        assert not pet._chat._screen_btn.isChecked()
+    pet._review.assert_not_called()
+    pet._text_client.stream_reply.assert_not_called()
+
+
+def test_snooze_after_alert(ui, tmp_path):
+    main, pet = ui
+    pet._alert = Mock()
+    pet._settings.reminders = "2020-01-01 09:00 Tea"
+    pet._coach_tick()
+    pet._alert.assert_called_once_with("Tea")
+    pet._on_chat_send("snooze", False)
+    stamp, msg = c.reminder(load_settings(tmp_path).reminders)
+    assert msg == "Tea" and datetime.now() < stamp <= datetime.now()+timedelta(minutes=10)

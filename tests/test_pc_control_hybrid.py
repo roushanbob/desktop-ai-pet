@@ -128,6 +128,7 @@ def test_layer2_plan_pc_actions_end_to_end_with_compat(monkeypatch, tmp_path: Pa
     class _FakeModels:
         def generate_content(self, model, contents, config):
             assert model == "gemini-3.5-flash-lite"
+            assert contents == ["User request: screen aankhon mein chubh rahi hai"]
             return _FakeResp()
 
     class _FakeClient:
@@ -156,6 +157,7 @@ def test_layer2_plan_pc_actions_end_to_end_with_compat(monkeypatch, tmp_path: Pa
     assert len(res.actions) == 1
     assert res.actions[0].kind == "brightness" and res.actions[0].target == "down"
 
-    # Verify Layer 3 cache learned it for future 0-API runs
+    # A suggestion must not turn into a future automatic action.
+    assert res.actions[0].needs_confirm
     cached = pc_control.lookup_learned_command("screen aankhon mein chubh rahi hai", custom_dir=tmp_path)
-    assert len(cached) == 1 and cached[0].kind == "brightness"
+    assert not cached

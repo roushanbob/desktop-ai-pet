@@ -11,7 +11,9 @@ def test_no_action(phrase,monkeypatch):
 def test_routine():
     text="Bhai coding ka mood hai, VS Code kholo, Chrome mein GitHub kholo, brightness 60% aur volume 30% kar do"
     actions=pc.parse_pc_commands("coding mode","coding mode = "+text)
-    assert [a.target for a in actions]==["code","https://github.com","60","30"]
+    assert len(actions)==1 and actions[0].kind=="limit"
+    actions=pc.parse_pc_commands("coding mode","coding mode = "+text.split(" aur volume")[0])
+    assert [a.target for a in actions]==["code","https://github.com","60"]
     assert not pc.parse_pc_commands("volume 101%")
     assert pc.parse_pc_commands("unmute")[0].target=="unmute"
 
