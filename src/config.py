@@ -65,7 +65,7 @@ class AppSettings:
     auto_ghost_enabled: bool = True
     context_moods_enabled: bool = True
     sound_cues_enabled: bool = True
-    sleep_timeout_seconds: int = 300
+    sleep_timeout_seconds: int = 180
     session_memory_minutes: int = 10
     live_idle_timeout_seconds: int = 0
     prefer_fallback_voice: bool = False

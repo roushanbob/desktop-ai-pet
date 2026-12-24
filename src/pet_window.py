@@ -188,27 +188,22 @@ class _SmoothSpriteCanvas(QWidget):
                 painter.setBrush(QColor(165, 180, 252, 225) if i % 2 == 0 else QColor(56, 189, 248, 225))
                 painter.drawEllipse(QPoint(int(dx), int(dy)), 4, 4)
         elif self.anim_state == "sleep":
-            # Floating animated Z z z letters
-            for i, ch in enumerate(("z", "Z", "z")):
-                prog = (self._phase * 0.18 + i * 0.33) % 1.0
-                zx = w * 0.66 + i * 7.0 + math.sin(self._phase + i) * 4.0
-                zy = h * (0.42 - 0.34 * prog)
-                font = QFont("Segoe UI", 8 + i * 2, QFont.Weight.Bold)
+            # Single subtle, slow-drifting 'z' with a quiet pause between drifts
+            cycle = (self._phase * 0.08) % 1.0
+            if cycle < 0.65:
+                prog = cycle / 0.65
+                zx = w * 0.72 + math.sin(self._phase * 0.6) * 2.5
+                zy = h * (0.36 - 0.22 * prog)
+                alpha = int(math.sin(prog * math.pi) * 145)
+                font = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
                 painter.setFont(font)
-                painter.setPen(QColor(148, 163, 184, int((1.0 - prog) * 220)))
-                painter.drawText(int(zx), int(zy), ch)
+                painter.setPen(QColor(148, 163, 184, alpha))
+                painter.drawText(int(zx), int(zy), "z")
         elif self.anim_state == "dragging":
             # Soft cyan lift halo
             painter.setPen(QPen(QColor(56, 189, 248, 120), 2.0))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPoint(int(cx), int(cy)), int(base_r * 0.94), int(base_r * 0.94))
-        else:
-            # Idle subtle ambient sparkle
-            twinkle = 0.5 + 0.5 * math.sin(self._phase * 1.1)
-            if twinkle > 0.65:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(125, 211, 252, int((twinkle - 0.65) * 340)))
-                painter.drawEllipse(QPoint(int(w * 0.82), int(h * 0.22)), 3, 3)
         painter.restore()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -239,8 +234,8 @@ class _SmoothSpriteCanvas(QWidget):
             scale = 1.04
             tilt = math.sin(self._phase * 1.4) * 3.5
         elif self.anim_state == "sleep":
-            bob_y = math.sin(self._phase) * 2.0
-            scale = 0.96 + 0.015 * math.sin(self._phase)
+            bob_y = math.sin(self._phase * 0.65) * 1.4
+            scale = 0.97 + 0.01 * math.sin(self._phase * 0.65)
             tilt = 0.0
         elif self.anim_state == "speaking":
             bob_y = -abs(math.sin(self._phase * 1.8)) * 5.0
@@ -314,7 +309,7 @@ class PetWindow(QWidget):
     position_changed = Signal(int, int)
     hide_requested = Signal()
 
-    def __init__(self, pet_size: int = 148, sleep_timeout_sec: int = 300, parent=None):
+    def __init__(self, pet_size: int = 148, sleep_timeout_sec: int = 180, parent=None):
         super().__init__(parent)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -345,19 +340,19 @@ class PetWindow(QWidget):
 
         self._bubble = QLabel("", self)
         self._bubble.setWordWrap(True)
-        self._bubble.setMaximumWidth(236)
-        self._bubble.setMinimumWidth(84)
+        self._bubble.setMaximumWidth(300)
+        self._bubble.setMinimumWidth(96)
         self._bubble.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._bubble.setStyleSheet(
             """
             QLabel {
-                background-color: rgba(14, 16, 24, 242);
-                color: #F3F4F6;
-                border: 1px solid rgba(99, 102, 241, 195);
-                border-radius: 12px;
-                padding: 7px 12px;
+                background-color: rgba(14, 16, 24, 244);
+                color: #E5E7EB;
+                border: 1px solid rgba(99, 102, 241, 185);
+                border-radius: 10px;
+                padding: 5px 10px;
                 font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
-                font-size: 11.5px;
+                font-size: 10px;
                 font-weight: 500;
             }
             """
@@ -459,7 +454,7 @@ class PetWindow(QWidget):
     def set_pet_size(self, pet_size: int) -> None:
         self._pet_size = max(88, min(260, int(pet_size)))
         self._sprite_canvas.setFixedSize(self._pet_size, self._pet_size)
-        self.setFixedSize(max(256, self._pet_size + 72), self._pet_size + 116)
+        self.setFixedSize(max(320, self._pet_size + 120), self._pet_size + 132)
         self._apply_effective_sprite()
         self.update()
 
@@ -520,8 +515,8 @@ class PetWindow(QWidget):
         if not clean:
             self._bubble.hide()
             return
-        if len(clean) > 160:
-            clean = clean[:157] + "..."
+        if len(clean) > 220:
+            clean = clean[:217] + "..."
         self._bubble.setText(clean)
         self._bubble.adjustSize()
         self._bubble.show()

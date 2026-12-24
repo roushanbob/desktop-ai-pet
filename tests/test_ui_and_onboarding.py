@@ -140,12 +140,16 @@ def test_pet_multiline_bubble_and_action_animations():
     try:
         pet.show()
         assert pet._bubble.wordWrap() is True
-        assert pet._bubble.maximumWidth() <= 250
-        long_msg = "Reminder: Join the product standup meeting and review the Q4 launch checklist with the engineering team"
+        assert 260 <= pet._bubble.maximumWidth() <= 320
+        assert "font-size: 10px" in pet._bubble.styleSheet()
+        long_msg = (
+            "Reminder: Join the product standup meeting and review the Q4 launch checklist "
+            "with the engineering team, then verify all release notes and installer assets before noon"
+        )
         pet.show_bubble(long_msg)
         assert pet._bubble.isVisible()
-        # Must NOT truncate aggressively at 36 chars anymore
-        assert len(pet._bubble.text()) > 80
+        # Must NOT truncate aggressively — supports up to 220 chars multi-line
+        assert len(pet._bubble.text()) > 150
 
         for fx in ("reminder", "control", "highlight", "memory", "locked", "error", "happy"):
             pet.play_action_fx(fx, duration_ms=0)
