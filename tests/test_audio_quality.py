@@ -9,10 +9,12 @@ from src.config import AppSettings,load_settings,save_settings
 def tone(hz,level=1000,n=800,rate=16000):
     return aq.pcm(level*np.sin(2*np.pi*hz*np.arange(n)/rate))
 
+import importlib.util
+
 @pytest.mark.parametrize("mode",aq.MODES)
 def test_fan_and_silence(mode):
     processor=aq.Cleaner(AppSettings(audio_mode=mode))
-    if mode!="Low CPU":
+    if mode!="Low CPU" and importlib.util.find_spec("faster_whisper") is not None:
         assert processor.detector is not None
     assert processor.process(bytes(1600))==bytes(1600)
     fan=tone(100,80)
