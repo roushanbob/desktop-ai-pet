@@ -911,10 +911,15 @@ class DesktopPetApp(QObject):
 
 
 def main():
-    if '--remove-local-data' in sys.argv:
+    if '--remove-local-data' in sys.argv or '--uninstall-cleanup' in sys.argv:
         from src.cleanup import cleanup
-        cleanup()
-        return 0
+        try:
+            cleanup()
+            return 0
+        except PermissionError:
+            return 2
+        except Exception:
+            return 1
     app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     owner = DesktopPetApp(app)
