@@ -154,3 +154,52 @@ def test_pet_multiline_bubble_and_action_animations():
         assert pet._sprite_canvas.action_fx == ""
     finally:
         pet.close()
+
+
+def test_settings_quit_button_and_windows_autostart(monkeypatch):
+    _app()
+    import sys
+    import types
+    from src.config import AppSettings, set_windows_autostart
+    from src.main import SettingsDialog
+
+    dlg = SettingsDialog(AppSettings(auto_start_windows=True))
+    try:
+        assert dlg.autostart.isChecked() is True
+        dlg.autostart.setChecked(False)
+        updated = dlg.build_updated_settings()
+        assert updated.auto_start_windows is False
+
+        assert dlg.quit_app_requested is False
+        dlg._quit_btn.click()
+        assert dlg.quit_app_requested is True
+    finally:
+        dlg.close()
+
+    # Verify set_windows_autostart writes & deletes HKCU Run key via mocked winreg
+    store = {}
+
+    class _FakeKey:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fake_winreg = types.SimpleNamespace(
+        HKEY_CURRENT_USER=object(),
+        KEY_SET_VALUE=2,
+        REG_SZ=1,
+        CreateKeyEx=lambda root, path, res, access: _FakeKey(),
+        SetValueEx=lambda key, name, res, typ, val: store.__setitem__(name, val),
+        DeleteValue=lambda key, name: store.pop(name) if name in store else (_ for _ in ()).throw(FileNotFoundError()),
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+
+    assert set_windows_autostart(True) is True
+    assert "DesktopPetAI" in store
+    assert set_windows_autostart(False) is True
+    assert "DesktopPetAI" not in store
+    # Second delete when absent should still succeed cleanly
+    assert set_windows_autostart(False) is True

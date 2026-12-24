@@ -272,7 +272,9 @@ def set_windows_autostart(enabled: bool) -> bool:
         import winreg
 
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE
+        ) as key:
             if enabled:
                 if getattr(sys, "frozen", False):
                     cmd = f'"{sys.executable}"'

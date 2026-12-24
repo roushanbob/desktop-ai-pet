@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from src.brain_db import BrainDB
-from src.config import load_settings, save_settings, get_resource_path, LANGUAGE_OPTIONS
+from src.config import load_settings, save_settings, get_resource_path, LANGUAGE_OPTIONS, set_windows_autostart
 from src.launch_animation import FuturisticLaunchOverlay
 from src.onboarding_wizard import OnboardingWizard
 from src.pet_window import PetWindow
@@ -53,6 +53,7 @@ class SettingsDialog(QDialog):
         self._db = brain_db
         self._tools = tool_executor
         self.rerun_setup_requested = False
+        self.quit_app_requested = False
         self.setWindowTitle('Desktop AI Pet — Settings')
         self.setWindowFlags(
             self.windowFlags()
@@ -139,6 +140,9 @@ class SettingsDialog(QDialog):
         self.quick_controls = QCheckBox('Enable 5 Quick Controls (Wi-Fi, Bluetooth, Brightness, Volume, YouTube)')
         self.quick_controls.setChecked(getattr(settings, 'quick_controls_enabled', True))
         layout.addRow(self.quick_controls)
+        self.autostart = QCheckBox('Start automatically when Windows starts')
+        self.autostart.setChecked(bool(getattr(settings, 'auto_start_windows', False)))
+        layout.addRow(self.autostart)
         self.pause = QSpinBox()
         self.pause.setRange(400, 1500)
         self.pause.setSingleStep(50)
@@ -306,6 +310,10 @@ class SettingsDialog(QDialog):
         self._setup_btn = QPushButton('Run Setup Wizard')
         self._setup_btn.clicked.connect(self._request_rerun_setup)
         footer.addWidget(self._setup_btn)
+        self._quit_btn = QPushButton('Quit App')
+        self._quit_btn.setObjectName('DangerBtn')
+        self._quit_btn.clicked.connect(self._request_quit_app)
+        footer.addWidget(self._quit_btn)
         footer.addStretch(1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self._save_btn = buttons.button(QDialogButtonBox.StandardButton.Save)
@@ -368,6 +376,10 @@ class SettingsDialog(QDialog):
 
     def _request_rerun_setup(self):
         self.rerun_setup_requested = True
+        self.reject()
+
+    def _request_quit_app(self):
+        self.quit_app_requested = True
         self.reject()
 
     def _label(self, text, name):
@@ -481,6 +493,7 @@ class SettingsDialog(QDialog):
             auto_memory_enabled=self.auto_memory.isChecked(),
             memory_enabled=self.auto_memory.isChecked(),
             quick_controls_enabled=self.quick_controls.isChecked(),
+            auto_start_windows=self.autostart.isChecked(),
             dnd=self.dnd_check.isChecked(),
             **self.audio.values(),
         )
@@ -601,6 +614,8 @@ class DesktopPetApp(QObject):
         self.fallback.stop()
         self._settings = new_settings
         save_settings(self._settings)
+        if not self._is_headless_test():
+            set_windows_autostart(bool(getattr(self._settings, 'auto_start_windows', False)))
         self.memory_engine.update_settings(self._settings)
         self.tool_executor.update_settings(self._settings)
         self.reminder_engine.update_settings(self._settings)
@@ -772,9 +787,13 @@ class DesktopPetApp(QObject):
         bring_window_to_front(dialog)
         accepted = dialog.exec()
         rerun_setup = getattr(dialog, 'rerun_setup_requested', False)
+        quit_app = getattr(dialog, 'quit_app_requested', False)
         if accepted:
             self._apply_settings(dialog.build_updated_settings())
         self._settings_open = False
+        if quit_app:
+            self.shutdown()
+            return
         if rerun_setup:
             self.run_onboarding(play_launch_anim=True)
             return
