@@ -560,6 +560,11 @@ def _match_open_target(target: str) -> Optional[PCAction]:
     if key in FOLDER_ALIASES:
         label, folder_name = FOLDER_ALIASES[key]
         return PCAction("open_folder", folder_name, f"Open {label} folder")
+    # Keep the standard website command stable even with a YouTube PWA installed.
+    # Explicit "YouTube app" can still resolve through the installed app catalog.
+    if key in ("youtube", "yt"):
+        label, url = SITE_ALIASES[key]
+        return PCAction("open_url", url, f"Open {label}")
     if key.endswith(" app") and key not in scan_installed_apps() and key[:-4] in scan_installed_apps():
         key = key[:-4]
     if key in APP_ALIASES:
@@ -925,9 +930,11 @@ def _take_screenshot() -> Tuple[bool, str]:
 
     out_dir = _resolve_screenshots_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
-    fname = f"PetScreenshot_{dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.png"
-    dest = out_dir / fname
-    image.save(dest, "PNG")
+    from tempfile import NamedTemporaryFile
+    prefix = f"PetScreenshot_{dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_"
+    with NamedTemporaryFile(dir=out_dir, prefix=prefix, suffix=".png", delete=False) as output:
+        dest = Path(output.name)
+        image.save(output, "PNG")
     if not dest.exists():
         return False, "Screenshot file could not be written."
     return True, f"Screenshot saved: {dest}"

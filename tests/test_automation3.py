@@ -50,11 +50,11 @@ def test_queue(site):
 
 def test_bridge():
     q=Queue()
-    q.start()
+    q.start(port=0)
     try:
         data=dict(token=q.token,url='https://chatgpt.com/c/test',id='1',op='pair')
         def post():
-            request=urllib.request.Request('http://127.0.0.1:%d/pet'%PORT,json.dumps(data).encode(),headers={'X-Pet':'3'})
+            request=urllib.request.Request('http://127.0.0.1:%d/pet'%q.server.server_port,json.dumps(data).encode(),headers={'X-Pet':'3'})
             client=urllib.request.build_opener(urllib.request.ProxyHandler({}))
             return json.loads(client.open(request,timeout=3).read())
         assert post()['count']==0

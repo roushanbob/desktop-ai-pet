@@ -1,6 +1,6 @@
-# Desktop AI Pet 3.1.1 • Windows
+# Desktop AI Pet 3.1.2 • Windows
 
-**Version 3.1.1** | [Voice mouse, keyboard and ChatGPT/Gemini queue setup](AUTOMATION.md). Load the included browser-extension folder separately for automatic follow-ups.
+**Version 3.1.2** | [Voice mouse, keyboard and ChatGPT/Gemini queue setup](AUTOMATION.md). Load the included browser-extension folder separately for automatic follow-ups.
 
 
 ## Apne features kaise dekhein
@@ -11,7 +11,7 @@ alag se zaroori ho sakte hain. Voice mein updates ke liye naya session shuru kar
 
 ## Voice shortcuts
 
-[Voice commands in README](README.md#voice-shortcuts-in-v311) mein saare examples hain. Text field focus karke normal voice mein Voice typing shuru karo bolein. Privacy lock ke baad tray se resume karein.
+[Voice commands in README](README.md#voice-shortcuts-in-v312) mein saare examples hain. Text field focus karke normal voice mein Voice typing shuru karo bolein. Privacy lock ke baad tray se resume karein.
 
 ## Quick start
 
@@ -271,4 +271,4 @@ When enabled, the pet hides completely during foreground fullscreen games and vi
 
 ## Clean uninstall
 
-Quit the pet first. See [cleanup instructions](README.md#clean-uninstall-in-v311) before uninstalling or running Remove-Local-Data.bat.
+Quit the pet first. See [cleanup instructions](README.md#clean-uninstall-in-v312) before uninstalling or running Remove-Local-Data.bat.

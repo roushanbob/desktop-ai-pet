@@ -146,6 +146,7 @@ class Preferences:
         self.bond = toggle(layout, "Earn friendship XP", s.friendship)
         n = c.level(s)
         self.rank = QLabel(f"Level {n}   •   {c.tier(n)[1]}   •   {s.xp} XP   •   {c.days(s)} days together" if n else "Progress paused")
+        self.rank.setWordWrap(True)
         layout.addWidget(self.rank)
         bar = QProgressBar()
         bar.setFixedHeight(10)

@@ -1,8 +1,12 @@
-# Desktop AI Pet v3.1.1 for Windows
+# Desktop AI Pet v3.1.2 for Windows
 
 Chotu ek floating desktop companion hai. Aap isse Hindi, Hinglish ya English mein baat kar sakte hain, PC commands de sakte hain aur ChatGPT ya Gemini ki ek selected conversation mein follow-up messages schedule kar sakte hain.
 
 [Windows setup](START-HERE.md) | [Browser pairing and voice commands](AUTOMATION.md) | [Test coverage](TEST-NOTES.txt)
+
+## Release fixes
+
+Settings labels wrap on smaller screens. Rapid screenshots use unique names. Browser bridge tests request a free local port. The standard YouTube command opens the website even with the app installed.
 
 ## Pehli baar kaise chalayein
 
@@ -12,7 +16,7 @@ Chotu ek floating desktop companion hai. Aap isse Hindi, Hinglish ya English mei
 4. AI chat aur voice ke liye **Settings** mein Gemini API key set karein. Mouse aur keyboard commands ke liye **PC Control** ON rakhein.
 5. Sirf browser follow-ups ke liye neeche diya extension setup bhi karein.
 
-## Clean uninstall in v3.1.1
+## Clean uninstall in v3.1.2
 
 **Pehle tray se Quit karein.** Is Windows account mein pet ki sabhi copies ek hi profile share karti hain. Cleanup se saved API key, memory, tasks, reminders, notes, shortcuts, preferences, imported skins, local models, app cache aur startup entry permanently hatenge. Agar kuch rakhna hai to uninstall se pehle backup lein.
 
@@ -21,7 +25,7 @@ Chotu ek floating desktop companion hai. Aap isse Hindi, Hinglish ya English mei
 - **Fresh start** — Launch again to see the first-run wizard. The app does not clear Windows environment variables such as `GEMINI_API_KEY` or `GOOGLE_API_KEY`. A key set there can still be used. Removing a saved key does not revoke it at Google.
 - **Kept separately** — Personal screenshots, original artwork, unknown files, shared caches, older orphaned files in shared temporary folders, browser extension installation, provider accounts and online chats are outside cleanup. Uninstall the unpacked extension separately in Chrome or Edge. Session pairing lives in memory and ends when the pet quits. This is normal file deletion, not forensic erasure.
 
-## Voice shortcuts in v3.1.1
+## Voice shortcuts in v3.1.2
 
 **Pehla try** — Notepad mein cursor rakhein. Configured wake word bolkar ya `Ctrl+Shift+V` se voice session start karein. Phir bolein **Chotu, voice typing shuru karo**. Mic bar aane ke baad apna text bolein. Finish karne ke liye alag se **Typing band karo** bolein.
 
@@ -122,7 +126,7 @@ File move aur rename commands disabled hain. Har app ke custom controls supporte
 
 ## Testing and detailed reference
 
-See TEST-NOTES.txt for v3.1.1 test results, including voice routing, the shortcut dialog and simulated browser scenarios. Live account sends, physical input, microphone and installer behaviour remain unverified. 
+See TEST-NOTES.txt for v3.1.2 test results, including voice routing, the shortcut dialog and simulated browser scenarios. Live account sends, physical input, microphone and installer behaviour remain unverified. 
 
 ## Existing settings and defaults
 

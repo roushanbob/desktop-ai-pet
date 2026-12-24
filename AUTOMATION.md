@@ -1,4 +1,4 @@
-# Desktop AI Pet 3.1.1 | Voice controls and browser queue
+# Desktop AI Pet 3.1.2 | Voice controls and browser queue
 
 ## Windows setup
 

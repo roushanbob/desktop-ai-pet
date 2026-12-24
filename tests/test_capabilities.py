@@ -12,7 +12,7 @@ def test_local_help():
             assert part in reply and part in s.build_system_instruction()
         assert "SECRET_TOKEN" not in reply and "PRIVATE_TEXT" not in reply
     assert local_answer("open chrome", s, root) is None
-    assert "3.1.1" in local_answer("/version", s, root)
+    assert "3.1.2" in local_answer("/version", s, root)
 
 
 def test_discovery(tmp_path, monkeypatch):

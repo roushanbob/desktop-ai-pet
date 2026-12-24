@@ -63,7 +63,7 @@ class Queue:
                 self.status = 'Next reply pending' if self.items else 'Queue sent'
             return {'count':len(self.items), 'pending':bool(self.pending)}
 
-    def start(self):
+    def start(self, port=PORT):
         if self.server:
             return
         queue = self
@@ -74,7 +74,7 @@ class Queue:
             def do_POST(self):
                 try:
                     n = int(self.headers.get('Content-Length','0'))
-                    if (self.path!='/pet' or self.headers.get('Host')!=f'127.0.0.1:{PORT}'
+                    if (self.path!='/pet' or self.headers.get('Host')!=f'127.0.0.1:{self.server.server_port}'
                             or self.headers.get('X-Pet')!='3' or not 0<n<=4096):
                         return self.send_error(403)
                     obj = json.loads(self.rfile.read(n))
@@ -96,7 +96,7 @@ class Queue:
                 conn, addr = super().get_request()
                 conn.settimeout(2)
                 return conn, addr
-        self.server = LocalServer(('127.0.0.1',PORT), Handler)
+        self.server = LocalServer(('127.0.0.1',port), Handler)
         threading.Thread(target=self.server.serve_forever,daemon=True).start()
 
     def close(self):

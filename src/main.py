@@ -115,32 +115,29 @@ class _TextStreamBridge(QObject):
     error_ready = Signal(str)
 
 
-class _TaskEnd(QObject):
-    done = Signal()
-
-
 def _pc_background(function):
-    """Run blocking Windows calls outside Qt, preserving ordered actions and dialogs."""
-    loop = QEventLoop()
-    end = _TaskEnd()
-    end.done.connect(loop.quit, Qt.ConnectionType.QueuedConnection)
-    values, errors = [], []
+    """Keep Qt object ownership on the UI thread while Windows calls run."""
+    from concurrent.futures import Future
+    result = Future()
 
     def worker():
         try:
-            values.append(function())
-        except Exception as exc:
-            errors.append(exc)
-        finally:
-            end.done.emit()
+            result.set_result(function())
+        except BaseException as error:
+            result.set_exception(error)
 
-    threading.Thread(target=worker, daemon=True, name="PCAction").start()
-    loop.exec()
-    if errors:
-        raise errors[0]
-    if not values:
+    thread = threading.Thread(target=worker, daemon=True, name="PCAction")
+    thread.start()
+    if not result.done():
+        loop = QEventLoop()
+        timer = QTimer(loop)
+        timer.timeout.connect(lambda: loop.quit() if result.done() else None)
+        timer.start(10)
+        loop.exec()
+        timer.stop()
+    if not result.done():
         raise RuntimeError("PC operation interrupted")
-    return values[0]
+    return result.result()
 
 
 class _PCPlanBridge(QObject):

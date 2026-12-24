@@ -6,6 +6,17 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QPushButton, QHBoxLayout,
 
 
 class Switch(QCheckBox):
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self.setText(text)
+
+    def setText(self, text):
+        # Qt checkboxes do not wrap labels automatically.
+        import textwrap
+        self.setAccessibleName(text)
+        super().setText(textwrap.fill(text, width=36, break_long_words=False,
+                                     break_on_hyphens=False))
+
     def paintEvent(self, event):
         super().paintEvent(event)
         opt = QStyleOptionButton()

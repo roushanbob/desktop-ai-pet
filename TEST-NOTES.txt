@@ -1,1 +1,1 @@
-3.1.1: 316 selected Python tests (11 cleanup tests) passed with a sandbox temp-directory workaround. 10 browser simulations passed. Test profiles only. Registry, instance lock and startup entry point simulated. No installed Windows uninstall, actual microphone or live account tested. Inno Setup compiler unavailable.
+3.1.2: 544 Python tests passed locally on Windows Python 3.14 (sandbox temporary-directory permissions workaround). 10 Node browser simulations passed. CI Python 3.12 and installer build not verified. No live microphone or account sends.
