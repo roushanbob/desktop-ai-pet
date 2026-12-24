@@ -46,9 +46,13 @@ def main():
             errors.append(name)
 
     def detector():
-        from faster_whisper.vad import get_vad_model
-        import numpy as np
-        get_vad_model()(np.zeros(7680, dtype=np.float32))
+        try:
+            from faster_whisper.vad import get_vad_model
+            import numpy as np
+            get_vad_model()(np.zeros(7680, dtype=np.float32))
+            return "Silero VAD"
+        except ImportError:
+            return "Energy VAD (lightweight, no Whisper)"
 
     def tempo():
         import av
@@ -78,7 +82,7 @@ def main():
     check("PortAudio", lambda: import_module("sounddevice").get_portaudio_version()[1])
     check("Selected microphone", input_format)
     check("Default speaker", output_format)
-    for module in ("pynput.keyboard","pynput.mouse","win32gui","pycaw.pycaw","pythoncom"):
+    for module in ("win32gui","pythoncom"):
         check(module, lambda name=module: import_module(name))
     return int(bool(errors))
 

@@ -1,9 +1,9 @@
 ; Inno Setup Script — All-in-One Windows Installer for DesktopPetAI
-; Packages PyInstaller --onedir output (including Python, PySide6, faster-whisper + bundled tiny model, assets & sound effects)
+; Packages PyInstaller --onedir output (including Python, PySide6, assets & sound effects)
 ; Installs per-user (no Admin UAC required) and launches the First-Time Setup Wizard automatically after install.
 
 #define MyAppName "DesktopPetAI"
-#define MyAppVersion "3.1.2"
+#define MyAppVersion "3.2.0"
 #define MyAppPublisher "DesktopPetAI"
 #define MyAppExeName "DesktopPetAI.exe"
 

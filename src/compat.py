@@ -165,14 +165,25 @@ def run_text(settings, request, started=lambda: False, stopped=lambda: False):
     raise last
 
 
-def live_config(settings, handle=None):
+def live_config(settings, handle=None, system_instruction=None, tools=None):
     config = {
         "response_modalities": ["AUDIO"],
-        "system_instruction": settings.build_system_instruction(),
+        "system_instruction": system_instruction if system_instruction is not None else settings.build_system_instruction(),
         "speech_config": {"voice_config": {"prebuilt_voice_config": {"voice_name": settings.voice_name}}},
         "input_audio_transcription": {}, "output_audio_transcription": {},
         "session_resumption": {"handle": handle} if handle else {},
+        "realtime_input_config": {
+            "automatic_activity_detection": {
+                "disabled": False,
+                "start_of_speech_sensitivity": "START_SENSITIVITY_LOW" if settings.audio_mode == "Noisy Room" else "START_SENSITIVITY_HIGH",
+                "end_of_speech_sensitivity": "END_SENSITIVITY_LOW",
+                "prefix_padding_ms": 200,
+                "silence_duration_ms": max(400, min(1500, settings.voice_pause_ms)),
+            },
+        },
     }
+    if tools:
+        config["tools"] = tools
     return config
 
 

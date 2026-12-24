@@ -32,9 +32,6 @@ jobs:
       - name: Run full unit & integrity test suite
         run: python -m pytest -v
 
-      - name: Download & bundle offline faster-whisper tiny model
-        run: python build/download_whisper_tiny.py
-
       - name: Build all-in-one PyInstaller bundle
         run: |
           pyinstaller --noconfirm --clean --onedir --windowed `
@@ -45,20 +42,16 @@ jobs:
             --hidden-import=google.genai `
             --hidden-import=PySide6.QtNetwork `
             --hidden-import=mss.windows `
-            --hidden-import=pynput.keyboard._win32 `
-            --hidden-import=pynput.mouse._win32 `
             --hidden-import=sounddevice `
             --hidden-import=edge_tts `
-            --hidden-import=faster_whisper `
-            --hidden-import=ctranslate2 `
+            --hidden-import=sqlite3 `
+            --hidden-import=pycaw `
+            --hidden-import=comtypes `
+            --hidden-import=screen_brightness_control `
             --hidden-import=onnxruntime `
-            --hidden-import=openwakeword `
             --collect-all=av `
-            --collect-all=faster_whisper `
-            --collect-all=ctranslate2 `
             --collect-all=rapidocr `
             --collect-all=onnxruntime `
-            --collect-data=openwakeword `
             src/main.py
 
       - name: Compile all-in-one Windows Setup Installer (Inno Setup)

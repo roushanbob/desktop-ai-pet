@@ -4,7 +4,7 @@ import stat
 from pathlib import Path
 
 APP = "DesktopPetAI"
-FILES = ("settings.json","settings.tmp","learned_commands.json","last-benchmark.json")
+FILES = ("settings.json","settings.tmp","learned_commands.json","last-benchmark.json","brain.db","brain.db-wal","brain.db-shm")
 FOLDERS = ("skins","whisper_models","wakeword_models","voice_temp","logs","cache")
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 

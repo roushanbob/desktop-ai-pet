@@ -1,4 +1,4 @@
-"""Gemini Live API (WebSocket real-time voice + vision + auto-model fallback + 45s quota saver) & Flash text client."""
+"""Gemini Live API (WebSocket real-time voice + vision + auto-model fallback + optional idle timeout) & Flash text client."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ SPK_CHUNK_FRAMES = 1200
 QUOTA_COOLDOWN_SECONDS = 600  # Remember exhausted Live model for 10 min before retrying
 SPEECH_ACTIVITY_RMS = 110.0
 SPEAKER_ECHO_TAIL_SECONDS = 0.55  # Keep mic muted briefly after speaker finishes to prevent echo loop
-INITIAL_CUE_MUTE_SECONDS = 0.35   # Ignore wake chime right after session starts
+INITIAL_CUE_MUTE_SECONDS = 0.0    # Manual activation has no chime to clip the first syllable.
 BARGE_IN_RMS = 1550.0             # Loud direct user speech overrides speaker echo gate
 BARGE_IN_CONSECUTIVE_CHUNKS = 3   # ~190 ms sustained loud speech to prevent click false-triggers
 
@@ -88,8 +88,10 @@ class _ChatTurn:
 class GeminiTextClient:
     """Fast streaming text + screenshot Q&A client with 10-min memory."""
 
-    def __init__(self, settings: AppSettings):
+    def __init__(self, settings: AppSettings, memory_engine=None, tool_executor=None):
         self._settings = settings
+        self._memory = memory_engine
+        self._tools = tool_executor
         self._image_stop = threading.Event()
         self._history: Deque[_ChatTurn] = collections.deque(maxlen=20)
         self._lock = threading.Lock()
@@ -179,10 +181,22 @@ class GeminiTextClient:
             user_parts.append(types.Part.from_text(text=prompt_text))
             contents.append(types.Content(role="user", parts=user_parts))
 
-            config = types.GenerateContentConfig(
-                system_instruction=settings.build_system_instruction(),
+            extra_ctx = ""
+            detected_lang = None
+            if self._memory is not None:
+                detected_lang = self._memory.record_turn("user", prompt, source="text", trigger_extract=False)
+                extra_ctx = self._memory.build_prompt_context(query=prompt, include_recent_history=not recent)
+
+            config_kwargs = dict(
+                system_instruction=settings.build_system_instruction(
+                    extra_context=extra_ctx,
+                    detected_language=detected_lang,
+                ),
                 temperature=0.6,
             )
+            if self._tools is not None:
+                config_kwargs["tools"] = self._tools.build_flash_tools()
+            config = types.GenerateContentConfig(**config_kwargs)
 
             collected = []
             try:
@@ -190,14 +204,34 @@ class GeminiTextClient:
                     def request(model):
                         if stop.is_set():
                             raise RuntimeError("Cancelled")
-                        for chunk in client.models.generate_content_stream(
-                            model=model, contents=contents, config=config
-                        ):
-                            if stop.is_set():
-                                raise RuntimeError("Cancelled")
-                            if chunk.text:
-                                collected.append(chunk.text)
-                                on_chunk(chunk.text)
+                        turn_contents = list(contents)
+                        for _round in range(4):
+                            pending_calls = []
+                            for chunk in client.models.generate_content_stream(
+                                model=model, contents=turn_contents, config=config
+                            ):
+                                if stop.is_set():
+                                    raise RuntimeError("Cancelled")
+                                fcs = getattr(chunk, "function_calls", None)
+                                if fcs:
+                                    pending_calls.extend(fcs)
+                                if chunk.text:
+                                    collected.append(chunk.text)
+                                    on_chunk(chunk.text)
+                            if not pending_calls or self._tools is None:
+                                break
+                            model_parts = [
+                                types.Part.from_function_call(name=fc.name, args=dict(fc.args or {}))
+                                for fc in pending_calls
+                            ]
+                            turn_contents.append(types.Content(role="model", parts=model_parts))
+                            resp_parts = []
+                            for fc in pending_calls:
+                                result = self._tools.execute(fc.name, dict(fc.args or {}))
+                                resp_parts.append(
+                                    types.Part.from_function_response(name=fc.name, response=result)
+                                )
+                            turn_contents.append(types.Content(role="user", parts=resp_parts))
                         return "".join(collected).strip()
 
                     full_reply = compat.run_text(settings, request, lambda: bool(collected), stopped=stop.is_set)
@@ -206,6 +240,10 @@ class GeminiTextClient:
                         now = time.time()
                         self._history.append(_ChatTurn("user", prompt, now))
                         self._history.append(_ChatTurn("model", full_reply, now))
+                if self._memory is not None and not stop.is_set() and full_reply:
+                    self._memory.record_turn("model", full_reply, source="text", trigger_extract=False)
+                    if self._memory.is_memory_active() and settings.effective_api_key():
+                        self._memory.schedule_background_extraction()
                 on_done(full_reply)
             except Exception as exc:
                 on_error("Image request cancelled." if stop.is_set() else compat.explain(exc))
@@ -214,7 +252,7 @@ class GeminiTextClient:
 
 
 class GeminiLiveManager(QObject):
-    """Real-time voice + vision WebSocket client with auto-model fallback, 45s quota saver, and Flash+TTS handoff."""
+    """Real-time voice + vision WebSocket client with auto-model fallback, optional idle timeout, and Flash+TTS handoff."""
 
     state_changed = Signal(str)  # "idle" | "listening" | "thinking" | "speaking"
     user_transcript = Signal(str)
@@ -226,9 +264,13 @@ class GeminiLiveManager(QObject):
     error_occurred = Signal(str)
     quota_exhausted = Signal(object, str)  # (CaptureBundle | None, prompt_hint) -> trigger free TTS fallback
 
-    def __init__(self, settings: AppSettings, parent=None):
+    def __init__(self, settings: AppSettings, parent=None, memory_engine=None, tool_executor=None):
         super().__init__(parent)
         self._settings = settings
+        self._memory = memory_engine
+        self._tools = tool_executor
+        self._live_user_buf: List[str] = []
+        self._live_model_buf: List[str] = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -254,6 +296,47 @@ class GeminiLiveManager(QObject):
         self._exhausted_models.clear()
         self._resumption_handle = None
         self._settings = settings
+
+    def _flush_live_transcripts(self) -> None:
+        """Persist buffered Live user & assistant speech transcripts into MemoryEngine."""
+        user_text = "".join(self._live_user_buf).strip()
+        model_text = "".join(self._live_model_buf).strip()
+        self._live_user_buf.clear()
+        self._live_model_buf.clear()
+        if self._memory is None:
+            return
+        if user_text:
+            self._memory.record_turn("user", user_text, source="live", trigger_extract=False)
+        if model_text:
+            self._memory.record_turn("model", model_text, source="live", trigger_extract=False)
+        if user_text and self._memory.is_memory_active() and self._settings.effective_api_key():
+            self._memory.schedule_background_extraction()
+
+    async def _handle_tool_call(self, session, tool_call) -> None:
+        """Execute Gemini Live function calls locally and send FunctionResponses back."""
+        if self._tools is None or tool_call is None:
+            return
+        calls = getattr(tool_call, "function_calls", None) or []
+        if not calls:
+            return
+        responses = []
+        try:
+            from google.genai import types
+        except ImportError:
+            types = None
+        for fc in calls:
+            name = getattr(fc, "name", "")
+            call_id = getattr(fc, "id", None)
+            args = dict(getattr(fc, "args", None) or {})
+            result = self._tools.execute(name, args)
+            if name == "set_reminder" and result.get("ok"):
+                self.status_message.emit(f"Reminder set: {result.get('title', '')}")
+            if types is not None:
+                responses.append(types.FunctionResponse(id=call_id, name=name, response=result))
+            else:
+                responses.append({"id": call_id, "name": name, "response": result})
+        if responses:
+            await session.send_tool_response(function_responses=responses)
 
     def is_active(self) -> bool:
         return self._session_active or bool(self._thread and self._thread.is_alive())
@@ -337,6 +420,19 @@ class GeminiLiveManager(QObject):
             except RuntimeError:
                 self._latest = (None, "")
                 self.error_occurred.emit("Voice session closed. Please select the image again.")
+
+    def inject_proactive_text(self, text: str) -> bool:
+        """Inject a proactive reminder prompt into an already-active Live session."""
+        if not self._session_active or not text:
+            return False
+        loop = self._loop
+        if loop and self._out_media_queue:
+            try:
+                loop.call_soon_threadsafe(self._out_media_queue.put_nowait, ("proactive", None, text))
+                return True
+            except RuntimeError:
+                return False
+        return False
 
     def _drain_playback(self) -> None:
         self._play_generation += 1
@@ -466,12 +562,26 @@ class GeminiLiveManager(QObject):
         client = compat.client_for(self._settings.effective_api_key())
 
         handle = self._get_valid_resumption_handle()
-        live_config = compat.live_config(self._settings, handle)
+        sys_inst = None
+        if self._memory is not None:
+            extra_ctx = self._memory.build_prompt_context(include_recent_history=True)
+            sys_inst = self._settings.build_system_instruction(
+                extra_context=extra_ctx,
+                detected_language=self._memory.effective_language(use_last_turn=False),
+            )
+        live_tools = self._tools.live_tools_payload() if self._tools is not None else None
+        live_config = compat.live_config(
+            self._settings,
+            handle,
+            system_instruction=sys_inst,
+            tools=live_tools,
+        )
 
         self._out_media_queue = asyncio.Queue()
         mic_async_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=10)
         media_idle_event = asyncio.Event()
         media_idle_event.set()
+        reply_done = asyncio.Event()
         loop = asyncio.get_running_loop()
         last_activity_ts = [time.monotonic()]
         idle_limit = max(0, int(self._settings.live_idle_timeout_seconds))
@@ -583,10 +693,16 @@ class GeminiLiveManager(QObject):
                         continue
                     if not media_idle_event.is_set():
                         continue
-                    enhanced=cleaner.process(chunk)
                     if self.is_mic_muted_for_echo():
                         if not self._settings.barge_in_enabled:
+                            # Keep VAD time moving without sending speaker leakage or
+                            # teaching the noise estimator that the pet's voice is noise.
+                            await session.send_realtime_input(
+                                audio=types.Blob(data=bytes(len(chunk)), mime_type="audio/pcm;rate=16000")
+                            )
                             continue
+                    enhanced=cleaner.process(chunk)
+                    if self.is_mic_muted_for_echo():
                         lead.append(enhanced)
                         if cleaner.active and compute_pcm16_rms(enhanced)>=BARGE_IN_RMS:
                             self._barge_in_hits+=1
@@ -609,6 +725,11 @@ class GeminiLiveManager(QObject):
             async def _send_media_loop():
                 while not self._stop_event.is_set():
                     kind, bundle, hint = await self._out_media_queue.get()
+                    if kind == "proactive" and hint:
+                        last_activity_ts[0] = time.monotonic()
+                        if not self._stop_event.is_set():
+                            await session.send_realtime_input(text=hint)
+                        continue
                     if kind == "bundle" and isinstance(bundle, CaptureBundle):
                         last_activity_ts[0] = time.monotonic()
                         media_idle_event.clear()
@@ -663,6 +784,10 @@ class GeminiLiveManager(QObject):
                             self._resumption_handle = resumption.new_handle
                             self._resumption_ts = time.time()
 
+                        tc = getattr(response, "tool_call", None)
+                        if tc is not None and self._tools is not None:
+                            await self._handle_tool_call(session, tc)
+
                         sc = getattr(response, "server_content", None)
                         if sc is None:
                             continue
@@ -676,10 +801,12 @@ class GeminiLiveManager(QObject):
 
                         in_tr = getattr(sc, "input_transcription", None)
                         if in_tr and getattr(in_tr, "text", None):
+                            self._live_user_buf.append(in_tr.text)
                             self.user_transcript.emit(in_tr.text)
 
                         out_tr = getattr(sc, "output_transcription", None)
                         if out_tr and getattr(out_tr, "text", None):
+                            self._live_model_buf.append(out_tr.text)
                             self.assistant_transcript.emit(out_tr.text)
 
                         model_turn = getattr(sc, "model_turn", None)
@@ -702,9 +829,19 @@ class GeminiLiveManager(QObject):
                                             self._playback_queue.put_nowait(inline.data)
 
                         if getattr(sc, "turn_complete", False):
+                            self._flush_live_transcripts()
                             self.reply_completed.emit()
                             self.turn_finished.emit()
-                            self.state_changed.emit("listening")
+                            reply_done.set()
+                            if not self._settings.voice_one_turn:
+                                self.state_changed.emit("listening")
+
+            async def _finish_single_turn():
+                await reply_done.wait()
+                # turn_complete arrives before the local speaker has drained.
+                while self.is_mic_muted_for_echo() and not self._stop_event.is_set():
+                    await asyncio.sleep(.05)
+                self.status_message.emit("Jawab poora — mic OFF")
 
             speaker_thread.start()
             try:
@@ -715,6 +852,8 @@ class GeminiLiveManager(QObject):
                         asyncio.create_task(_receive_loop()),
                         asyncio.create_task(_idle_quota_guard()),
                     ]
+                    if self._settings.voice_one_turn:
+                        tasks.append(asyncio.create_task(_finish_single_turn()))
                     done, pending = await asyncio.wait(
                         tasks, return_when=asyncio.FIRST_COMPLETED
                     )

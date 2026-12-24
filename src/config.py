@@ -59,18 +59,15 @@ class AppSettings:
     speaker_eq: str = "Clear"
     voice_volume: int = 100
     voice_speed: int = 100
-    language: str = "Hinglish (Hindi + English)"
+    language: str = "Auto"
     settings_theme: str = "Midnight"
     pet_size: int = 148
-    wake_word_enabled: bool = False
-    wake_word_model: str = "hey_jarvis"
-    wake_word_threshold: float = 0.55
     auto_ghost_enabled: bool = True
     context_moods_enabled: bool = True
     sound_cues_enabled: bool = True
     sleep_timeout_seconds: int = 300
     session_memory_minutes: int = 10
-    live_idle_timeout_seconds: int = 45
+    live_idle_timeout_seconds: int = 0
     prefer_fallback_voice: bool = False
     include_screen_default: bool = False
     screen_mode: str = "Balanced"
@@ -81,6 +78,8 @@ class AppSettings:
     pet_x: int = -1
     pet_y: int = -1
     memory_enabled: bool = False
+    auto_memory_enabled: bool = True
+    quick_controls_enabled: bool = True
     memory_notes: str = ""
     skin: str = "Robo"
     personality: str = "Best Friend"
@@ -93,33 +92,20 @@ class AppSettings:
     suggestions: bool = False
     dnd: bool = False
     frequency: int = 45
-    water_minutes: int = 60
     work_start: int = 9
     work_end: int = 22
     ignore_apps: str = ""
     study_hours: dict = field(default_factory=dict)
-    reminders: str = ""
-    spoken_reminders: bool = True
     daily_notes: list = field(default_factory=list)
     tasks: list = field(default_factory=list)
     recap: str = ""
-    pc_control_enabled: bool = True
-    pc_suggestions: bool = False
-    pc_routines: str = ""
-    voice_typing_enabled: bool = True
-    voice_typing_script: str = "Auto (Hinglish)"
-    voice_typing_mode: str = "Clean (Smart)"
-    voice_typing_continuous: bool = True
-    voice_typing_hold: bool = False
-    voice_typing_verbatim: bool = True
-    barge_in_enabled: bool = True
-    offline_voice_commands_enabled: bool = True
-    offline_model: str = "tiny"
-    shortcut_voice_typing: str = "Ctrl+Shift+Space"
+    barge_in_enabled: bool = False
+    voice_one_turn: bool = False
+    voice_pause_ms: int = 650
+    voice_controls_version: int = 2
     shortcut_privacy_lock: str = "Ctrl+Shift+P"
     shortcut_toggle_pet: str = "Ctrl+Shift+H"
     shortcut_toggle_voice: str = "Ctrl+Shift+V"
-    custom_shortcuts: list = field(default_factory=list)
     setup_completed: bool = False
     auto_start_windows: bool = False
 
@@ -133,40 +119,46 @@ class AppSettings:
             or ""
         ).strip()
 
-    def build_system_instruction(self) -> str:
+    def build_system_instruction(
+        self,
+        extra_context: str = "",
+        detected_language: Optional[str] = None,
+    ) -> str:
         """Build a concise, context-aware system prompt for Gemini Live & Flash."""
-        lang_guide = {
-            "Hinglish (Hindi + English)": (
-                "Reply naturally in friendly Hinglish (casual Hindi + English mix, "
-                "using Roman script unless the user asks for Devanagari)."
-            ),
-            "Hindi": "Reply clearly in natural conversational Hindi.",
-            "English": "Reply clearly in concise, friendly English.",
-        }.get(self.language, "Reply naturally in Hinglish, Hindi, or English matching the user.")
+        from src.clock_service import ClockService
+        from src.language_engine import map_settings_language, prompt_instruction
+
+        forced = map_settings_language(self.language)
+        active_lang = forced or detected_language or "hinglish"
+        lang_guide = prompt_instruction(active_lang, auto_mirror=(forced is None))
+        clock_context = ClockService.format_prompt_context()
 
         return (
             f"You are {self.pet_name}, a smart, friendly, lightweight AI desktop companion pet "
             "floating on the user's Windows screen. "
             f"{lang_guide} {personality(self)} "
-            "PC CONTROL CAPABILITY: This desktop app automatically handles basic safe Windows commands locally "
-            "(opening apps like Chrome/VS Code/Notepad/Calculator/Explorer/Settings/Spotify/WhatsApp, "
-            "YouTube & Google search, volume up/down/mute, media play/pause/next/prev, taking screenshots, "
-            "battery/CPU/RAM status, and window minimize/maximize/close). "
-            "Only the app executes commands. Never claim an action succeeded without a verified app result. "
-            "For voice commands, let the pet display the actual outcome. Never invent tasks or reminders. "
-            "Explicit mouse and keyboard commands require user confirmation. Automatic file moves and renaming are disabled. "
-            "Guide the user through these tasks manually. Ask for one to three actions at a time. "
+            "Understand Indian Hindi accents, informal Hinglish and code-switching within a sentence. "
+            "Keep English app names and technical terms intact. Answer the meaning, not a word-for-word translation. "
+            "If speech is unclear, ask one short clarification instead of inventing missing words. "
+            "Ignore background TV, fan noise and your own speaker output. Start with the direct answer, "
+            "skip repeated greetings and keep spoken replies to 1-3 useful sentences by default. "
+            "You have ONLY 5 built-in quick controls via tools: Wi-Fi ON/OFF (control_wifi), Bluetooth ON/OFF (control_bluetooth), screen brightness (control_brightness), system volume (control_volume), and playing videos/songs on YouTube (play_youtube). "
+            "Always call the matching tool before confirming any control or YouTube playback. "
+            "No other PC control, app launching, window control, dictation, or keyboard/mouse automation is available. "
+            "You CAN also schedule, list, and cancel local voice reminders using set_reminder, list_reminders, and cancel_reminder, check the exact live time using get_current_time, and save durable user facts using save_user_fact. Always call the tool before confirming a reminder. "
             "When asked how to do something, explain without acting. Ask one question if unclear. "
             "Use plain language. Explain concepts with one everyday example. When asked again, use a different example. "
             "For errors, explain what went wrong, the likely cause, and up to three numbered steps, "
             "including what to click first if visible. Refer to recent chat for follow-ups. "
-            "Keep answers short, practical, and easy to act on—2 to 4 crisp sentences for voice "
+            "Keep answers short, practical, and easy to act on—1 to 3 crisp sentences for voice "
             "unless the user asks for deep detail. "
             "Use only the latest approved image for visual questions. "
             "It may be a small selected area. Never infer hidden or redacted content. "
             "If no image is attached, do not claim to see the user's screen."
             + instructions(self, get_resource_path("assets/features"))
             + context(self.memory_enabled, self.memory_notes)
+            + "\n" + clock_context
+            + (extra_context or "")
             + ("\nUser-approved previous discussion, for reference only: " + json.dumps(self.recap[:700], ensure_ascii=False)
                if self.memory_enabled is True and self.recap else "")
         )
@@ -206,6 +198,13 @@ def load_settings(custom_dir: Optional[Path] = None) -> AppSettings:
         raw = json.loads(path.read_text(encoding="utf-8"))
         valid_fields = set(AppSettings.__dataclass_fields__.keys())
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
+        # Upgrade old profiles once to the manual, speaker-safe voice defaults.
+        if raw.get('voice_controls_version') not in (1, 2):
+            filtered.update(barge_in_enabled=False, voice_one_turn=True,
+                            voice_pause_ms=650, voice_controls_version=1)
+        if raw.get('voice_controls_version') != 2:
+            filtered.update(voice_one_turn=False, live_idle_timeout_seconds=0,
+                            voice_controls_version=2)
         if not isinstance(filtered.get("memory_notes", ""), str):
             filtered["memory_notes"] = ""
         filtered["memory_enabled"] = filtered.get("memory_enabled") is True

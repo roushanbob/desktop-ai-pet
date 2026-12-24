@@ -120,11 +120,12 @@ def strip_markdown_for_speech(text: str) -> str:
     return cleaned
 
 
-def _pick_edge_voice(language: str) -> str:
-    lang = (language or "").lower()
-    if "hindi" in lang or "hinglish" in lang:
-        return "hi-IN-SwaraNeural"
-    return "en-IN-NeerjaNeural"
+def _pick_edge_voice(language: str, detected_language: Optional[str] = None) -> str:
+    from src.language_engine import edge_tts_voice, map_settings_language
+
+    forced = map_settings_language(language)
+    active = forced or detected_language or "hinglish"
+    return edge_tts_voice(active)
 
 
 class FallbackVoiceManager(QObject):
@@ -132,18 +133,15 @@ class FallbackVoiceManager(QObject):
 
     state_changed = Signal(str)  # "idle" | "listening" | "thinking" | "speaking"
     assistant_reply = Signal(str)
-    automation_requested = Signal(str)
-    daily_requested = Signal(str, object)
-    local_command_handled = Signal(str, str)  # (transcript, result_message)
-    confirm_pc_action_requested = Signal(str, object)  # (transcript, PCAction) -> confirm on Qt main thread
     interrupted = Signal()
     status_message = Signal(str)
     error_occurred = Signal(str)
 
-    def __init__(self, settings: AppSettings, parent=None):
+    def __init__(self, settings: AppSettings, parent=None, memory_engine=None, tool_executor=None):
         super().__init__(parent)
         self._settings = settings
-        self.pending_daily = None
+        self._memory = memory_engine
+        self._tools = tool_executor
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._active = False
@@ -155,7 +153,7 @@ class FallbackVoiceManager(QObject):
         self._settings = settings
 
     def is_active(self) -> bool:
-        return self._active
+        return self._active or bool(self._thread and self._thread.is_alive())
 
     def start_turn(
         self,
@@ -236,7 +234,8 @@ class FallbackVoiceManager(QObject):
 
                 if heard_speech:
                     chunks.append(raw)
-                    if (now - last_speech_ts) >= end_pause(now-start_ts,command=True):
+                    pause = max(.4, min(1.5, self._settings.voice_pause_ms / 1000))
+                    if (now - last_speech_ts) >= pause:
                         break
                     if (now - start_ts) >= MAX_RECORD_SECONDS:
                         break
@@ -245,7 +244,7 @@ class FallbackVoiceManager(QObject):
                     chunks.append(raw)
                     if len(chunks) > 10:
                         chunks.pop(0)
-                    if (now - start_ts) >= WAIT_SPEECH_TIMEOUT:
+                    if self._settings.voice_one_turn and (now - start_ts) >= WAIT_SPEECH_TIMEOUT:
                         return None
 
         if not heard_speech or not chunks or self._stop_event.is_set():
@@ -274,7 +273,7 @@ class FallbackVoiceManager(QObject):
         else:
             parts.append(
                 types.Part.from_text(
-                    text="Listen to the user's voice audio and give a short, helpful spoken answer (2-4 sentences)."
+                    text="Understand this Hindi/Hinglish/English voice message, including Indian accents and mixed English terms. Ignore noise. Give a direct useful answer in 1-3 short sentences in the selected language. If words are unclear, ask briefly; do not guess."
                 )
             )
 
@@ -282,12 +281,46 @@ class FallbackVoiceManager(QObject):
             def request(model):
                 if self._stop_event.is_set():
                     raise RuntimeError("Cancelled")
-                response = client.models.generate_content(
-                    model=model, contents=types.Content(role="user", parts=parts),
-                    config=types.GenerateContentConfig(
-                        system_instruction=settings.build_system_instruction(), temperature=0.6
+                extra_ctx = ""
+                detected_lang = None
+                if self._memory is not None:
+                    extra_ctx = self._memory.build_prompt_context(include_recent_history=True)
+                    detected_lang = self._memory.effective_language()
+                cfg_kwargs = dict(
+                    system_instruction=settings.build_system_instruction(
+                        extra_context=extra_ctx,
+                        detected_language=detected_lang,
                     ),
+                    temperature=0.6,
                 )
+                if self._tools is not None:
+                    cfg_kwargs["tools"] = self._tools.build_flash_tools()
+                gen_cfg = types.GenerateContentConfig(**cfg_kwargs)
+                turn_contents = [types.Content(role="user", parts=parts)]
+                for _round in range(4):
+                    response = client.models.generate_content(
+                        model=model, contents=turn_contents, config=gen_cfg
+                    )
+                    fcs = getattr(response, "function_calls", None) or []
+                    if not fcs or self._tools is None:
+                        return (response.text or "").strip()
+                    turn_contents.append(
+                        types.Content(
+                            role="model",
+                            parts=[
+                                types.Part.from_function_call(name=fc.name, args=dict(fc.args or {}))
+                                for fc in fcs
+                            ],
+                        )
+                    )
+                    resp_parts = [
+                        types.Part.from_function_response(
+                            name=fc.name,
+                            response=self._tools.execute(fc.name, dict(fc.args or {})),
+                        )
+                        for fc in fcs
+                    ]
+                    turn_contents.append(types.Content(role="user", parts=resp_parts))
                 return (response.text or "").strip()
             return compat.run_text(settings, request, stopped=self._stop_event.is_set)
 
@@ -311,7 +344,12 @@ class FallbackVoiceManager(QObject):
         except ImportError:
             return False
 
-        voice = _pick_edge_voice(self._settings.language)
+        from src.language_engine import detect_language
+        reply_lang = detect_language(
+            text,
+            default=self._memory.effective_language() if self._memory is not None else "hinglish",
+        )
+        voice = _pick_edge_voice(self._settings.language, detected_language=reply_lang)
         tmp_mp3: Optional[str] = None
         try:
             from src.config import get_settings_path
@@ -411,55 +449,6 @@ class FallbackVoiceManager(QObject):
         finally:
             self._tts_proc=None
 
-    def _try_offline_pc_command(self, pcm_bytes: bytes) -> Optional[tuple[str, str]]:
-        """Try local faster-whisper STT + whitelisted PC command router (0 API calls)."""
-        if not getattr(self._settings, "offline_voice_commands_enabled", True):
-            return None
-        from src import local_stt, pc_control
-
-        if not local_stt.is_available():
-            return None
-        if self._settings.language=="Hindi":
-            transcript = local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE, language="hi")
-        elif self._settings.language=="English":
-            transcript = local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE, language="en")
-        else:
-            transcript = local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE)
-        if not transcript:
-            return None
-        from src import daily
-        from src import automation, spoken_controls
-        if spoken_controls.parse(transcript,self._settings.pet_name) or automation.parse(transcript):
-            if not self._stop_event.is_set():
-                self.automation_requested.emit(transcript)
-            return transcript, ""
-        command = daily.parse(transcript)
-        pending, self.pending_daily = self.pending_daily, None
-        answer = daily.speech_text(transcript.lower().strip(" .!।"))
-        clarification = pending and pending[0] > time.monotonic() and (
-            (pending[1]=="period" and answer in ("subah","shaam","sham","am","pm"))
-            or (pending[1].startswith("ask_") and daily.smart.answer(
-                pending[1],pending[2],answer,daily.datetime.now()))
-            or (pending[1]=="missing" and answer.startswith("message ")))
-        if command or clarification:
-            if not self._stop_event.is_set():
-                self.daily_requested.emit(transcript, command)
-            return transcript, ""
-        if not self._settings.pc_control_enabled:
-            return None
-        actions = pc_control.parse_pc_commands(transcript, getattr(self._settings,"pc_routines",""))
-        if not actions and self._settings.pc_suggestions and self._settings.effective_api_key():
-            from src import pc_ai_planner
-            if pc_ai_planner.looks_like_possible_pc_intent(transcript):
-                plan = pc_ai_planner.plan_pc_actions(transcript, self._settings)
-                if plan.mode == "actions" and plan.actions:
-                    actions = plan.actions
-        if not actions:
-            return None
-        if len(actions)==1 and actions[0].kind in ("quick_math","time_date","status"):
-            return transcript, pc_control.execute_pc_action(actions[0])[1]
-        self.confirm_pc_action_requested.emit(transcript, actions)
-        return transcript, ""
 
     def _run_turn(self, bundle: Optional[CaptureBundle], prompt_hint: str) -> None:
         try:
@@ -487,30 +476,9 @@ class FallbackVoiceManager(QObject):
 
                 self.state_changed.emit("thinking")
 
-                # 1. Offline-First Basic PC Commands (zero API calls when matched)
-                if pcm_bytes is not None and (cur_bundle is None or cur_bundle.mode != "underline"):
-                    offline_res = self._try_offline_pc_command(pcm_bytes)
-                    if offline_res is not None:
-                        transcript, msg = offline_res
-                        if not msg:  # Qt displays the result after execution.
-                            return
-                        self.local_command_handled.emit(transcript, msg)
-                        self.assistant_reply.emit(msg)
-                        self._speaking = True
-                        self.state_changed.emit("speaking")
-                        self.status_message.emit("Local result")
-                        if not self._try_windows_sapi5(msg):
-                            self._speak_text(msg)
-                        self._speaking = False
-                        if self._interrupted_event.is_set() and not self._stop_event.is_set():
-                            continue
-                        if not self._stop_event.is_set():
-                            time.sleep(0.20)
-                        return
-
-                # 2. Fallback to Gemini API when local router didn't match (or screen vision is active)
+                # Send the manually recorded voice turn to Gemini.
                 if not self._settings.effective_api_key():
-                    self.status_message.emit("Command unclear. Repeat slowly or type it in chat.")
+                    self.status_message.emit("Set a Gemini API key to use voice chat.")
                     return
 
                 self.status_message.emit("Thinking (Gemini Flash)...")
@@ -520,6 +488,8 @@ class FallbackVoiceManager(QObject):
                 if self._stop_event.is_set():
                     return
 
+                if self._memory is not None and reply:
+                    self._memory.record_turn("model", reply, source="fallback", trigger_extract=False)
                 self.assistant_reply.emit(reply)
                 self._speaking = True
                 self.state_changed.emit("speaking")
@@ -531,9 +501,9 @@ class FallbackVoiceManager(QObject):
                     cur_bundle = None
                     cur_hint = ""
                     continue
-                if not self._stop_event.is_set():
-                    time.sleep(0.25)
-                return
+                if self._settings.voice_one_turn or self._stop_event.wait(.55):
+                    return
+                cur_bundle, cur_hint = None, ""
         except Exception as exc:
             if not self._stop_event.is_set():
                 self.error_occurred.emit(compat.explain(exc))

@@ -1,18 +1,9 @@
 {
-  "Chat & voice": "Gemini text, Live voice and fallback voice need internet and a configured key. Voice needs working audio. Local commands have limited coverage.",
-  "Reminders": "One-time, daily, weekly, monthly or yearly reminders, agenda, edit and snooze. Keep the pet running. DND or privacy lock can silence spoken reminders.",
-  "Organisation": "Tasks, notes, goals, focus sessions and study tracking. Try /tasks, /task, /done, /goal, /focus, /stopfocus or /dnd.",
-  "Companion": "Pet skins, size, personality, moods, sleep, ghost mode, friendship XP, water prompts and suggestions. Try /buddy.",
-  "Memory": "Optional saved notes and approved recap. /recap and /continue. No automatic access to all previous conversations.",
-  "Voice typing": "Dictate into a focused field, clean text, use editing commands or hold mode. Check mic and shortcut. Wake word and offline commands need local models.",
-  "Screen & privacy": "Screen or selected area, preview, redaction, blocked apps and privacy lock. Only discuss shared images.",
-  "PC control": "Also supports websites, common folders, app focus, timers, brightness, quick math, clipboard, folder creation, file copy, file search and custom routines. Requires enabled PC control and unlocked pet. Device support varies.",
-  "Setup": "Audio checks, noise filtering, speaker controls, shortcuts, Windows startup and diagnostics. Check Settings or Windows-Diagnostics.bat if devices fail.",
-  "New in 2.9": "Local /features and /version in text chat, shared feature descriptions and settings snapshots for chat and voice.",
-  "Auto-Ghost Mode (2.9.1)": "Fully hides the pet and bubble while a foreground window covers the monitor, including fullscreen games and videos. Returns when fullscreen ends if previously visible. Windowed games are not detected by title.",
-  "Screenshots (2.9.3)": "Confirmed voice and chat screenshot commands temporarily hide the pet, its bubble and chat window. Previously visible windows return after capture, even on failure. Privacy restrictions still apply.",
-  "Confirmed inputs": "Direct voice/chat commands: mouse right 100, mouse move 400 300, click, right click, double click, click button Save, scroll down, drag to 500 400, keyboard type hello, ctrl c, ctrl v, select all, press enter. Target the front external app. Text and paste require supported editor fields.",
-  "Browser queue 3.0": "Pair one saved ChatGPT or Gemini conversation via /pair and the bundled extension. While a reply streams, confirm /queue prompt one || prompt two or say next message followed by text. /status checks progress. /stop or ruk jao cancels. Waits for observed reply completion, not project success. No autonomous decisions.",
-  "Voice shortcuts 3.1": "In normal voice say Start voice typing with an external field focused, Hide pet, Show pet, open pet settings, open memory settings, open reminder manager, skin Panda, pet size 160, focus mode 25 minutes, select screen area, run shortcut plus its saved name or number. Privacy lock stops mic and queue. Resume manually via tray. Wake word must be configured to start listening hands-free. Area selection needs drag and approval.",
-  "Clean uninstall 3.1.1": "Quit first. The 3.1.1 Windows uninstaller removes current-user app data. Source users can run Remove-Local-Data.bat and confirm. All copies share settings. External keys, personal screenshots, browser installation and cloud conversations remain."
+  "Chat & voice": "Gemini text chat, live/fallback voice, and adaptive Hindi/Hinglish/English mirroring. Internet and Gemini key required.",
+  "Local memory": "SQLite local memory (brain.db) that learns user profile, preferences, and conversation context privately on device.",
+  "Reminders & clock": "Accurate local time/date awareness and proactive online-aware voice reminders (silent while offline, apologizes and delivers when back online).",
+  "Pet": "Animated floating pet, skins, size and personality. Click for voice; right-click for chat.",
+  "Screen sharing": "User-requested screen sharing with preview and privacy lock.",
+  "Unavailable": "No general PC control, app launching, input automation, dictation, or global keyboard/mouse hooks.",
+  "Quick controls": "Voice/chat controls for Wi-Fi ON/OFF, Bluetooth ON/OFF, full Brightness & Volume control, and direct YouTube video/song playback."
 }
