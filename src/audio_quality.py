@@ -57,6 +57,13 @@ class Echo:
             return x
         return x-ref[idx:idx+n]*float(np.clip(dot[idx]/power[idx],-2,2))
 
+def end_pause(seconds, noisy=False, command=False):
+    """Allow natural pauses and shorten the wait near the recording cap."""
+    if command:
+        return 1.25 if seconds < 5 else 1.05
+    return (0.85 if noisy else 0.75) if seconds < 7 else 0.55
+
+
 class Cleaner:
     """One instance per stream. Silero probability controls gain and noise estimation."""
     def __init__(self,settings,echo=None):
@@ -71,9 +78,11 @@ class Cleaner:
                                btype="highpass",fs=16000,output="sos")
         self.state=np.zeros((len(self.sos),2))
         self.spectrum=None
+        self.ambient=[]
         self.detector=None
         self.active=False
         self.hang=0
+        self.onset=0
         if self.mode!="Low CPU":
             try:
                 from faster_whisper.vad import get_vad_model
@@ -103,6 +112,10 @@ class Cleaner:
         speech=self.prob>=(.42 if self.mode=="Noisy Room" else .24)/self.sensitivity
         if self.detector is None:
             speech=level>threshold
+        # Reject isolated impacts while retaining the start in capture pre-roll.
+        self.onset = min(3,self.onset+1) if speech else 0
+        if self.hang==0 and (self.detector is None or self.mode=="Noisy Room"):
+            speech = self.onset>=2
         if speech:
             self.hang=3
         else:
@@ -110,13 +123,23 @@ class Cleaner:
         self.active=speech or self.hang>0
         if not self.active:
             # Track steady ambient level slowly. Never learn a loud burst as the floor.
-            self.noise=.93*self.noise+.07*min(level,self.noise*2+35)
+            if self.mode in ("Auto","Noisy Room"):
+                # A rolling median ignores occasional clicks and typing impacts.
+                if not self.onset:
+                    self.ambient.append(level)
+                    self.ambient = self.ambient[-15:]
+                if len(self.ambient)>=5:
+                    typical = float(np.median(self.ambient))
+                    rate = .14 if typical > self.noise else .06
+                    self.noise += rate*(min(typical,self.noise*2+35)-self.noise)
+            else:
+                self.noise=.93*self.noise+.07*min(level,self.noise*2+35)
         if self.mode not in ("Quiet Room","Low CPU","Headphones"):
             fft=np.fft.rfft(x)
             mag=np.abs(fft)
             if self.spectrum is None or len(self.spectrum)!=len(mag):
                 self.spectrum=np.full_like(mag,self.noise*np.sqrt(len(x))*.45)
-            if not self.active and level<threshold*2:
+            if not self.active and not self.onset and level<threshold*2:
                 self.spectrum=.9*self.spectrum+.1*mag
             strength=1.35 if self.mode=="Noisy Room" else .85
             mask=np.clip(1-strength*self.spectrum/(mag+1),.22,1)
@@ -148,16 +171,44 @@ class Speaker:
             return b""
         band,self.state=signal.sosfilt(self.sos,x,zi=self.state)
         y=(x+self.weight*band)*self.volume
-        self.limiter=min(1.,self.limiter+.035,29600/max(1.,float(np.max(np.abs(y)))))
-        return pcm(y*self.limiter)
+        before = self.limiter
+        ceiling = 29600/max(1.,float(np.max(np.abs(y))))
+        self.limiter = min(1., before+.035*len(y)/1200, ceiling)
+        # Immediate peak protection with a smooth, time-based release.
+        return pcm(y*np.linspace(min(before,ceiling),self.limiter,len(y)))
 
 class Tempo:
     """Pitch-preserving playback speed. Flush the filter after a pause."""
     def __init__(self,settings):
         self.speed=int(np.clip(getattr(settings,"voice_speed",100),80,125))
         self.graph=None
+        self.initial = bytearray()
 
     def push(self,data=b""):
+        if self.speed == 100:
+            return data
+        # Keep the first packet(s) until atempo emits audio. Very short
+        # utterances can disappear completely when the graph is flushed.
+        if self.initial is not None:
+            self.initial.extend(data)
+        try:
+            result = self._stretch(data)
+        except Exception:
+            log.warning("Tempo filter unavailable, using normal speed", exc_info=True)
+            self.graph = None
+            self.speed = 100
+            result = bytes(self.initial) if self.initial is not None else data
+            self.initial = None
+            return result
+        if not data:
+            if self.initial and len(result) < len(self.initial)*.55:
+                result = bytes(self.initial)
+            self.initial = bytearray()
+        elif result:
+            self.initial = None
+        return result
+
+    def _stretch(self,data):
         if self.speed==100 or (not data and self.graph is None):
             return data
         import av

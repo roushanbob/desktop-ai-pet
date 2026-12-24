@@ -3,6 +3,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QMovie
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QCheckBox, QComboBox, QPlainTextEdit, QSpinBox, QProgressBar, QFileDialog, QMessageBox)
+from src.settings_controls import DropDown, Choice, Switch, add_presets, reminder_picker
 from src import companion as c, skins
 
 
@@ -40,7 +41,7 @@ def row(layout):
 
 
 def toggle(layout, text, state):
-    box = QCheckBox(text)
+    box = Switch(text)
     box.setChecked(state)
     layout.addWidget(box)
     return box
@@ -48,9 +49,10 @@ def toggle(layout, text, state):
 
 def spin(layout, label, value, lo, hi):
     layout.addWidget(QLabel(label))
-    control = QSpinBox()
-    control.setRange(lo, hi)
-    control.setValue(value)
+    if hi == 23:
+        control = Choice(value, range(24), lambda n:f"{n:02d}:00")
+    else:
+        control = Choice(value, range(lo, hi+1, 5), lambda n:str(n) if n else "Off")
     layout.addWidget(control)
     return control
 
@@ -75,7 +77,7 @@ class Preferences:
         for name in c.SKINS:
             button = QPushButton()
             button.setIcon(QIcon(str(skins.path(name,"idle"))))
-            button.setIconSize(QSize(54,54))
+            button.setIconSize(QSize(48,48))
             button.setToolTip(name)
             button.setAccessibleName(name)
             button.setCheckable(True)
@@ -88,7 +90,7 @@ class Preferences:
         line.addWidget(self.portrait)
         side = QVBoxLayout()
         line.addLayout(side,1)
-        self.skin = QComboBox()
+        self.skin = DropDown()
         self.skin.addItems(skins.options())
         self.skin.setCurrentText(s.skin)
         side.addWidget(self.skin)
@@ -98,14 +100,14 @@ class Preferences:
         caption(side,"Choose a folder with idle.webp. Other state files are optional.")
         line = row(layout)
         line.addWidget(QLabel("Animation preview"))
-        self.pose = QComboBox()
+        self.pose = DropDown()
         self.pose.addItems([name.title() for name in c.STATES])
         line.addWidget(self.pose, 1)
         self.pose.currentTextChanged.connect(self.preview)
         self.skin.currentTextChanged.connect(self.preview)
         self.preview()
         layout.addWidget(QLabel("Personality"))
-        self.style = QComboBox()
+        self.style = DropDown()
         self.style.addItems(list(c.STYLES))
         self.style.setCurrentText(s.personality)
         layout.addWidget(self.style)
@@ -130,6 +132,8 @@ class Preferences:
         self.water = spin(line,"Water (min)",s.water_minutes,0,240)
         caption(layout,"Water at 0 disables hydration tips. Tips need both permissions. Fullscreen apps silence tips.")
         self.ignore = editor(layout,s.ignore_apps,"Ignore apps or title keywords, one per line",59)
+        add_presets(layout, self.ignore, "Ignore a common app…",
+                    ["Chrome", "Firefox", "WhatsApp", "Zoom", "Teams", "Discord"])
         learned = ", ".join(f"{h:02d}:00" for h in range(24) if len(set(s.study_hours.get(str(h),[])))>=3)
         self.learned = caption(layout, "Usual study hours • " + (learned or "Waiting for three different days"))
         reset = QPushButton("Forget learned study hours")
@@ -153,8 +157,10 @@ class Preferences:
         layout.addWidget(QLabel("Local plans • one task or goal per line"))
         self.tasks = editor(layout,"\n".join(s.tasks),"Task   Review notes\nGoal   Learn Python",78)
         caption(layout,"Add with /task or /goal in chat. Use /tasks to list and /done 1 to finish.")
-        layout.addWidget(QLabel("Local reminders • YYYY-MM-DD HH:MM message"))
+        layout.addWidget(QLabel("Local reminders • choose a date and time below"))
+        self.spoken = toggle(layout,"Speak reminders aloud with the Windows voice",s.spoken_reminders)
         self.reminders = editor(layout,s.reminders,"2027-01-10 18:30   Practice Python",69)
+        self.picker = reminder_picker(layout, self.reminders)
         caption(layout,"The app checks reminders while running. Missed reminders appear when available. Plans and alerts stay local.")
         layout.addStretch()
 
@@ -196,5 +202,6 @@ class Preferences:
             work_start=self.start.value(),work_end=self.end.value(),frequency=self.gap.value(),
             water_minutes=self.water.value(),ignore_apps=self.ignore.toPlainText(),
             study_hours={} if self.reset_hours else self.s.study_hours,
+            spoken_reminders=self.spoken.isChecked(),
             reminders=self.reminders.toPlainText().strip(),
             tasks=[t.strip() for t in self.tasks.toPlainText().splitlines() if t.strip()])

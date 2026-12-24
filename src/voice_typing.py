@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from src.audio_stream import Stream
 import queue
 import copy
 import re
@@ -25,7 +26,7 @@ except ImportError:  # Allows running pure-Python tests without Qt installed
         def emit(self, *args, **kwargs):
             pass
 
-from src import compat
+from src import compat, dictation_edits
 from src.config import AppSettings
 from src.voice_fallback import (
     BLOCK_FRAMES,
@@ -60,7 +61,8 @@ DICTATION_MODES = [
 
 
 COMMANDS = {
-    "stop": ("typing bandh karo","typing band kar do","टाइपिंग बंद करो","रुक जाओ","stop typing now"),
+    "privacy_lock": ("privacy lock lagao","lock privacy","प्राइवेसी लॉक लगाओ"),
+    "stop": ("typing bandh karo","typing band kar do","typing band karo","stop voice typing","voice typing band karo","stop typing","टाइपिंग बंद करो","रुक जाओ","stop typing now"),
     "pause": ("pause typing","thoda ruko","थोड़ा रुको","थोड़ा रुको","pause dictation"),
     "resume": ("resume typing","resume dictation","fir se shuru karo","phir se shuru karo","फिर से शुरू करो"),
     "undo": ("galti ho gayi","galti ho gai","गलती हो गई"),
@@ -73,6 +75,22 @@ COMMANDS = {
 }
 
 
+COMMANDS.update({
+    "stop": COMMANDS["stop"] + ("typing rok do","typing roko","typing rok de","बस टाइपिंग बंद करो","टाइपिंग रोक दो","रोक दो"),
+    "pause": COMMANDS["pause"] + ("pause karo","typing pause karo","थोड़ा रुक जाओ"),
+    "resume": COMMANDS["resume"] + ("continue karo","continue typing","resume karo","फिर शुरू करो","कंटिन्यू करो"),
+    "delete_word": ("last word delete karo","pichhla word hatao","pichla shabd hatao","पिछला शब्द हटाओ","लास्ट वर्ड डिलीट करो"),
+    "delete_line": ("last line hatao","pichli line hatao","delete last line","पिछली लाइन हटाओ","लास्ट लाइन हटाओ"),
+    "repeat": ("dobara likho","dubara likho","repeat last phrase","दोबारा लिखो","दुबारा लिखो"),
+    "cancel": ("cancel karo","cancel typing","typing cancel karo","कैंसल करो","कैंसिल करो"),
+    "newline": COMMANDS["newline"] + ("नयी लाइन","नया लाइन","अगली लाइन","agli line"),
+    "paragraph": COMMANDS["paragraph"] + ("नया पैराग्राफ़","naya para"),
+    "Roman Hindi": COMMANDS["Roman Hindi"] + ("hinglish me likho","roman hindi me likho","हिंग्लिश मे लिखो"),
+    "clear_all": ("सब मिटा दो","सब डिलीट करो","पूरा टेक्स्ट हटाओ"),
+    "enter": ("bhej do","भेज दो","मैसेज भेजो","एंटर दबाओ"),
+})
+
+
 def parse_dictation_action(text: str) -> Optional[str]:
     """Detect spoken editing/control commands during voice typing (returns action key or None)."""
     low = re.sub(r"[^a-z0-9\u0900-\u097f\s]+", " ", (text or "").lower())
@@ -81,6 +99,9 @@ def parse_dictation_action(text: str) -> Optional[str]:
     for key, variants in COMMANDS.items():
         if low in variants:
             return key
+    special = dictation_edits.command(text or "")
+    if special:
+        return special
     if not low or len(low.split()) > 5:
         return None
     if low in ("stop typing", "stop type", "stop dictation", "stop dictating", "bas karo", "typing band karo", "dictation band karo", "बस करो"):
@@ -103,6 +124,13 @@ def apply_dictation_commands(text: str) -> str:
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
+    from src.hinglish import number
+    cleaned = re.sub(r"(?<!\S)(?:नयी लाइन|नई लाइन|नया लाइन|नया पैराग्राफ|कॉमा|फुल स्टॉप|प्रश्न चिन्ह|क्वेश्चन मार्क|डॉट कॉम|एट द रेट)(?=\s|[।.!?]|$)",
+                     lambda m: {"नयी लाइन":"new line","नई लाइन":"new line","नया लाइन":"new line","नया पैराग्राफ":"new paragraph","कॉमा":"comma","फुल स्टॉप":"full stop","प्रश्न चिन्ह":"question mark","क्वेश्चन मार्क":"question mark","डॉट कॉम":"dot com","एट द रेट":"at the rate"}[m[0]],cleaned)
+    cleaned = re.sub(r"(?<!\S)(\S+) (percent(?:age)?|per cent|परसेंट|प्रतिशत|rupees?|rupaye|rupay|रुपये|रुपए)(?=\s|[।.!?,]|$)",
+                     lambda m: (number(m[1])+"%" if m[2].lower().startswith(("p","प")) else "₹"+number(m[1])) if number(m[1]).isdecimal() else m[0],cleaned,flags=re.I)
+    cleaned = re.sub(r"\b([\w.+-]+)\s+at the rate\s+([\w-]+)\s+dot\s+(com|in|org|net|edu)\b",r"\1@\2.\3",cleaned,flags=re.I)
+    cleaned = re.sub(r"\s+dot\s+(com|in|org|net|edu)\b",r".\1",cleaned,flags=re.I)
     replacements = [
         (r"\s*\bnew\s+paragraph\b\s*", "\n\n"),
         (r"\s*\bnew\s+line\b\s*", "\n"),
@@ -117,7 +145,7 @@ def apply_dictation_commands(text: str) -> str:
     for pat, repl in replacements:
         cleaned = re.sub(pat, repl, cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
-    return cleaned.strip()
+    return re.sub(r"([?!.,])[.।]+$",r"\1",cleaned.strip())
 
 
 def _detect_app_context(window_title: str) -> str:
@@ -154,7 +182,7 @@ def build_dictation_prompt(
             "(remove fillers like umm/uhh/matlab and fix phrasing while keeping the exact meaning)."
         )
     elif "raw" in tone:
-        tone_rule = "Output the exact spoken words verbatim with only minimal punctuation."
+        tone_rule = "Output spoken words verbatim. Preserve repetitions, fillers, names and numbers. Never rewrite or translate. Preserve standalone edit and translation commands in Roman script."
     else:
         tone_rule = (
             "Remove filler words (umm, uhh, ah, hmm, matlab, actually when used as filler), "
@@ -170,6 +198,7 @@ def build_dictation_prompt(
         "Output ONLY the final text ready to be typed at the cursor. "
         "Standalone editing commands including stop typing, typing band karo, bas karo, thoda ruko, "
         "fir se shuru karo, nayi line, galti ho gayi, pichla sentence hatao and language switches "
+        "and commands like typing rok do, last word delete karo, cancel karo and dobara likho "
         "must be returned exactly in Roman script, never executed or paraphrased. "
         "Do NOT reply, answer questions, add quotes, or add commentary. "
         "If there is no clear human speech, output nothing."
@@ -210,10 +239,12 @@ def execute_dictation_key_action(action: str) -> bool:
             _send_win_key_combo([VK_CONTROL, VK_A])
             return True
         if action == "clear_all":
-            _send_win_key_combo([VK_CONTROL, VK_A])
-            time.sleep(0.03)
-            _send_win_key_combo([VK_BACK])
-            return True
+            # One batch avoids a target switch between selecting and deleting.
+            from src import dictation_ui as editor
+            import ctypes
+            keys = [(VK_CONTROL,0),(VK_A,0),(VK_A,2),(VK_CONTROL,2),(VK_BACK,0),(VK_BACK,2)]
+            batch = (editor.Input*len(keys))(*(editor.Input(1,editor.Payload(key=editor.Key(vk,0,flag,0,0))) for vk,flag in keys))
+            return ctypes.windll.user32.SendInput(len(keys),batch,ctypes.sizeof(editor.Input))==len(keys)
     except Exception as exc:
         logger.warning("Dictation key action '%s' failed: %s", action, exc)
     return False
@@ -268,8 +299,42 @@ class Session:
         self.partial = None
         self.level = 0
         self.voice_pause = False
+        self.pending_action = ""
+        self.confirm_until = 0.0
+        self.processing = False
         self.error = ""
         self.epoch = 0
+        self.translation = ""
+        self.draft_visible = False
+
+    def render_words(self, text, pcm, epoch, partial=False):
+        if self.translation:
+            def stopped():
+                return self._stop_event.is_set() or self.paused.is_set() or self.epoch!=epoch
+            return dictation_edits.translate(self._settings,text,self.translation,pcm,stopped,partial)
+        if self._settings.voice_typing_verbatim:
+            if self._settings.voice_typing_script in ("Auto (Hinglish)", "Roman Hindi") and re.search("[ऀ-ॿ]",text):
+                from src.roman_hindi import romanize
+                return romanize(text)
+            return text
+        return text if partial else format_phrase(text,self._settings,self.title)
+
+    def draft(self, epoch, pcm):
+        from src import local_stt
+        if self.voice_pause or self._stop_event.is_set() or self.epoch!=epoch:
+            return
+        try:
+            guess = local_stt.transcribe_pcm16(pcm,SAMPLE_RATE,hint_prompt="").strip()
+            if not guess or parse_dictation_action(guess) or not self.audio.empty() or self.epoch!=epoch or self._stop_event.is_set():
+                return
+            words = self.render_words(guess,pcm,epoch,True)
+            if words and epoch==self.epoch and not self.paused.is_set() and not self._stop_event.is_set() and self.audio.empty():
+                self.preview = words
+                self.draft_visible = True
+                self.events.put(("draft",(epoch,words)))
+        except Exception:
+            logger.debug("Partial dictation unavailable",exc_info=True)
+
 
     def _transcribe_pcm(self, pcm_bytes: bytes, window_title: str = "") -> str:
         from src import local_stt
@@ -278,12 +343,17 @@ class Session:
         tone_mode = getattr(settings, "voice_typing_mode", "Clean (Smart)")
         want_offline = ("offline" in tone_mode.lower()) or (not settings.effective_api_key())
 
+        if self.voice_pause:
+            # Never transmit paused audio or start a model download to resume.
+            if local_stt._model_instance is None:
+                return ""
+            return local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE, hint_prompt="")
         if want_offline:
             if not local_stt.is_available():
                 raise RuntimeError("Offline transcription unavailable. Check faster-whisper and model files.")
             script = settings.voice_typing_script
             lang = "en" if script=="English" else ("hi" if script=="Hindi (Devanagari)" else None)
-            hint = "Namaste, aaj main Hindi mein likh raha hoon." if script=="Roman Hindi" else ""
+            hint = "Namaste, aaj main Hindi mein likh raha hoon. Meeting, office, WhatsApp, project." if script in ("Roman Hindi","Auto (Hinglish)") else ""
             return local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE, hint_prompt=hint, language=lang)
 
         # Online Gemini Flash transcription with automatic faster-whisper fallback
@@ -295,7 +365,8 @@ class Session:
         except Exception as exc:
             logger.warning("Gemini dictation failed, trying offline fallback: %s", exc)
             if local_stt.is_available():
-                return local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE, hint_prompt="")
+                lang = {"English":"en","Hindi (Devanagari)":"hi"}.get(settings.voice_typing_script)
+                return local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE, hint_prompt="", language=lang)
             raise
         return ""
 
@@ -304,6 +375,9 @@ class Session:
 
         settings = self._settings
         tone_mode = getattr(settings, "voice_typing_mode", "Clean (Smart)")
+        if settings.voice_typing_verbatim or self.translation:
+            tone_mode = "Raw Exact"
+            window_title = ""
         parts = [
             types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
             types.Part.from_text(
@@ -358,12 +432,12 @@ class Session:
         """Keep one stream open across phrases, including while transcription runs."""
         try:
             import sounddevice as sd
-            from src.audio_quality import Cleaner,microphone
+            from src.audio_quality import Cleaner
             cleaner=Cleaner(self._settings)
             if self.finish.is_set() or self._stop_event.is_set():
                 return
-            with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                                   device=microphone(self._settings),
+            with Stream(sd.RawInputStream, samplerate=SAMPLE_RATE, channels=1, dtype="int16",
+                                   settings=self._settings,
                                    blocksize=BLOCK_FRAMES) as stream:
                 self.capture(stream,cleaner)
         except Exception as exc:
@@ -372,6 +446,7 @@ class Session:
             self.done.set()
 
     def capture(self, stream, cleaner=None):
+        from src.audio_quality import end_pause
         frames, quiet, heard, epoch = [], 0, False, self.epoch
         floor = SPEECH_RMS_THRESHOLD
         continuous = self._settings.voice_typing_continuous or self.hold
@@ -398,13 +473,13 @@ class Session:
                     if not continuous and quiet >= DICTATION_WAIT_TIMEOUT * per_second:
                         break
                     continue
-            # Prefer a word boundary after 4 seconds. Cap continuous sound at 12s.
-            if quiet >= DICTATION_SILENCE_STOP*per_second or (len(frames)>=80 and quiet>=4) or len(frames)>=DICTATION_MAX_SECONDS*per_second:
+            pause = end_pause(len(frames)/per_second,self._settings.audio_mode=="Noisy Room") if cleaner else DICTATION_SILENCE_STOP
+            if quiet >= pause*per_second or len(frames)>=DICTATION_MAX_SECONDS*per_second:
                 self.enqueue(frames,epoch)
                 frames, quiet, heard = [], 0, False
                 if not continuous or self.finish.is_set():
                     break
-            elif len(frames)%32==0 and self.audio.empty() and not self.hold:
+            elif len(frames)%(32 if self.translation else 16)==0 and self.audio.empty() and not self.hold:
                 from src import local_stt
                 if local_stt._model_instance is not None and not self.voice_pause:
                     self.partial = (epoch,b"".join(frames))
@@ -421,20 +496,40 @@ class Session:
                         break
                     partial = getattr(self,"partial",None)
                     if partial and not self.finish.is_set() and not self.paused.is_set():
-                        from src import local_stt
                         self.partial = None
-                        guess = local_stt.transcribe_pcm16(partial[1],SAMPLE_RATE,hint_prompt="")
-                        if partial[0]==self.epoch and not self.paused.is_set():
-                            self.preview = guess
+                        self.draft(*partial)
                     continue
                 self.partial = None
                 if epoch!=self.epoch or self.paused.is_set():
                     continue
                 self.preview = ""
-                text = self._transcribe_pcm(pcm,self.title).strip()
+                self.processing = True
+                try:
+                    text = self._transcribe_pcm(pcm,self.title).strip()
+                finally:
+                    self.processing = False
                 if self._stop_event.is_set() or epoch!=self.epoch or self.paused.is_set():
                     continue
                 action = parse_dictation_action(text)
+                if action and action.startswith("edit:") and self._settings.voice_typing_script in ("Auto (Hinglish)", "Roman Hindi"):
+                    from src.roman_hindi import romanize
+                    import json
+                    action = "edit:"+json.dumps([romanize(v) for v in json.loads(action[5:])])
+                if self.draft_visible and (action or not text):
+                    self.events.put(("draft",(epoch,"")))
+                    self.draft_visible = False
+                if action=="cancel":
+                    self.finish.set()
+                    while not self.events.empty():
+                        try:
+                            self.events.get_nowait()
+                        except queue.Empty:
+                            break
+                    break
+                if action=="privacy_lock":
+                    self.finish.set()
+                    self.events.put(("action",action))
+                    break
                 if action=="stop":
                     self.finish.set()
                     break
@@ -444,8 +539,23 @@ class Session:
                 if self.voice_pause:
                     continue
                 if action=="pause":
+                    self.partial = None
                     self.voice_pause = True
                     continue
+                if action and action.startswith("translate:"):
+                    lang = action.split(":")[1]
+                    if lang=="Hindi" and ("Offline" in self._settings.voice_typing_mode or not self._settings.effective_api_key()):
+                        self.events.put(("status","Hindi translation needs Gemini. Translation off."))
+                        self.translation = ""
+                    else:
+                        self.translation = "" if lang=="off" else lang
+                        self.events.put(("status","Translation "+lang))
+                    continue
+                if action in ("enter","clear_all"):
+                    # End capture before offering a physical confirmation button.
+                    self.finish.set()
+                    self.events.put(("confirm", action))
+                    break
                 if action in DICTATION_SCRIPTS:
                     self._settings.voice_typing_script = action
                     self.events.put(("status",action))
@@ -455,7 +565,17 @@ class Session:
                 elif action:
                     self.events.put(("action",action))
                 elif text:
-                    phrase = format_phrase(text,self._settings,self.title)
+                    self.processing = True
+                    try:
+                        phrase = self.render_words(text,pcm,epoch)
+                    finally:
+                        self.processing = False
+                    if self._stop_event.is_set() or self.epoch!=epoch or self.paused.is_set():
+                        continue
+                    self.draft_visible = False
+                    if not phrase:
+                        self.events.put(("draft",(epoch,"")))
+                        self.events.put(("status","Speech unclear • repeat please"))
                     if phrase:
                         self.events.put(("text",phrase))
                 else:
@@ -469,22 +589,28 @@ class Session:
                 self.events.put(("end",self.error))
 
 def format_phrase(text,settings,title):
+    if settings.voice_typing_mode=="Raw Exact":
+        return text
     text = apply_dictation_commands(re.sub(r"\b(?:nayi|nai) line\b","new line",text,flags=re.I))
-    if settings.voice_typing_script=="Roman Hindi" and re.search("[ऀ-ॿ]",text):
+    if settings.voice_typing_script in ("Roman Hindi","Auto (Hinglish)") and re.search("[ऀ-ॿ]",text):
         from src.roman_hindi import romanize
         text = romanize(text)
-    if "Raw" not in settings.voice_typing_mode and "IDE" not in _detect_app_context(title):
+    if "IDE" not in _detect_app_context(title):
         text = re.sub(r"^(yes|no|hello|hi|haan|nahi) +",r"\1, ",text,flags=re.I)
         if "Professional" in settings.voice_typing_mode:
             text = re.sub(r"([.!?])\s+(?=Regards\b|Best regards\b|Thank you\b)",r"\1\n\n",text,flags=re.I)
-        if len(text.split())>=4 and text[-1].isalnum():
-            text += "?" if re.match(r"^(how|why|what|when|where|kya|kaise|kab|kyun)\b",text,re.I) else "."
+        if re.match(r"^(hello|hi|haan|nahi), ",text,re.I):
+            text = text[0].upper()+text[1:]
+        if len(text.split())>=4 and text[-1].isalnum() and "@" not in text and not re.search(r"\.(?:com|org|in|net|edu)$",text,re.I):
+            text += "?" if re.match(r"^(how|why|what|when|where|kya|kaise|kab|kyun)\b|\bkaise ho$",text,re.I) else "."
     return text
 
 class VoiceTypingManager(QObject):
     state_changed = Signal(str)
     text_ready = Signal(str)
+    draft_ready = Signal(str)
     action_ready = Signal(str)
+    approved = Signal(str)
     status_message = Signal(str)
     error_occurred = Signal(str)
 
@@ -505,6 +631,9 @@ class VoiceTypingManager(QObject):
             self.finish()
             return
         session = self.session = Session(self._settings,title,hold)
+        if not hold:
+            from src import local_stt
+            local_stt.warmup_async()
         self.state_changed.emit("listening")
         for fn in (session.record, session.consume):
             threading.Thread(target=fn,daemon=True,name="Dictation-"+fn.__name__).start()
@@ -518,9 +647,13 @@ class VoiceTypingManager(QObject):
         if not s or s.finish.is_set():
             return
         if s.voice_pause or s.paused.is_set():
+            if s.voice_pause:
+                # Discard paused audio still queued when Resume was clicked.
+                s.epoch += 1
             s.voice_pause = False
             s.paused.clear()
         else:
+            self.draft_ready.emit("")
             s.paused.set()
             s.epoch += 1
             s.preview = ""
@@ -533,15 +666,32 @@ class VoiceTypingManager(QObject):
             session.finish.set()
             self.state_changed.emit("idle")
 
+    def approve(self):
+        s = self.session
+        if not s or not s.pending_action:
+            return
+        action, s.pending_action = s.pending_action, ""
+        if time.monotonic() < s.confirm_until and s.done.is_set():
+            self.approved.emit(action)
+        self.stop()
+
     def poll(self):
         """Only the GUI thread delivers events, and only for its current session."""
         s = self.session
         if not s or ((s.hold or s.paused.is_set()) and not s.finish.is_set()):
             return
+        if s.pending_action:
+            if time.monotonic() >= s.confirm_until:
+                self.stop()
+            return
         while self.session is s:
             try:
                 kind,value = s.events.get_nowait()
             except queue.Empty:
+                return
+            if kind=="confirm":
+                s.pending_action = value
+                s.confirm_until = time.monotonic()+15
                 return
             if kind=="end":
                 self.stop()
@@ -550,7 +700,11 @@ class VoiceTypingManager(QObject):
                 else:
                     self.status_message.emit("Typing off")
                 return
-            if kind=="text":
+            if kind=="draft":
+                epoch,words = value
+                if epoch==s.epoch and not s.paused.is_set():
+                    self.draft_ready.emit(words)
+            elif kind=="text":
                 self.text_ready.emit(value)
             elif kind=="action":
                 self.action_ready.emit(value)

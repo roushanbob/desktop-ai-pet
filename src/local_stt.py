@@ -1,4 +1,4 @@
-"""Fast offline Speech-to-Text using faster-whisper (tiny, CPU int8, zero API calls)."""
+"""Offline speech recognition with a single CPU int8 model per session."""
 
 from __future__ import annotations
 
@@ -15,13 +15,21 @@ DEFAULT_WHISPER_MODEL = "tiny"
 _COMMAND_HINT_PROMPT = (
     "Hey Bob, open Chrome, open Notepad, open VS Code, take screenshot, "
     "volume up, volume down, mute, pause music, next song, battery status, "
-    "time kya hua, aaj ki date, Chrome kholo, screenshot lelo, downloads kholo."
+    "time kya hua, aaj ki date, Chrome kholo, screenshot lelo, downloads kholo. "
+    "Das minute baad pani yaad dilana, task add karo, notes dikhao, timer pause karo."
 )
 
 _model_lock = threading.Lock()
 _model_instance = None
 _model_unavailable = False
 _warned_missing = False
+
+
+def configure(name):
+    """Called on startup before any microphone or warmup threads start."""
+    global DEFAULT_WHISPER_MODEL
+    if _model_instance is None:
+        DEFAULT_WHISPER_MODEL = "base" if name=="base" else "tiny"
 
 
 def is_available() -> bool:
@@ -61,9 +69,9 @@ def _load_model():
         try:
             cpu_threads = max(2, min(4, os.cpu_count() or 4))
             bundled_dir = get_resource_path("assets/whisper_models")
-            bundled_direct = bundled_dir / "tiny"
+            bundled_direct = bundled_dir / DEFAULT_WHISPER_MODEL
             if (bundled_direct / "model.bin").is_file():
-                logger.info("Loading bundled offline faster-whisper 'tiny' from installer (%d threads)...", cpu_threads)
+                logger.info("Loading bundled offline faster-whisper from installer (%d threads)...", cpu_threads)
                 _model_instance = WhisperModel(
                     str(bundled_direct),
                     device="cpu",
@@ -71,7 +79,7 @@ def _load_model():
                     cpu_threads=cpu_threads,
                     local_files_only=True,
                 )
-            elif bundled_dir.is_dir() and any(bundled_dir.rglob("model.bin")):
+            elif DEFAULT_WHISPER_MODEL=="tiny" and (bundled_dir/"models--Systran--faster-whisper-tiny").is_dir():
                 logger.info("Loading bundled offline faster-whisper cache (%d threads)...", cpu_threads)
                 _model_instance = WhisperModel(
                     DEFAULT_WHISPER_MODEL,
@@ -101,7 +109,7 @@ def _load_model():
 
 
 def warmup_async() -> None:
-    """Pre-load the tiny Whisper model in a daemon thread so the first voice command has zero lag."""
+    """Warm up the selected model in a background thread."""
     if _model_instance is not None or _model_unavailable:
         return
     threading.Thread(target=_load_model, name="WhisperWarmup", daemon=True).start()
@@ -112,8 +120,9 @@ def transcribe_pcm16(
     sample_rate: int = 16000,
     hint_prompt: Optional[str] = None,
     language: Optional[str] = None,
+    translate: bool = False,
 ) -> str:
-    """Transcribe 16-bit mono PCM audio locally in ~0.25-0.5s with zero disk I/O and zero API cost."""
+    """Transcribe local 16 kHz mono audio."""
     if not pcm16_bytes or sample_rate != 16000:
         return ""
     model = _load_model()
@@ -123,7 +132,7 @@ def transcribe_pcm16(
         import numpy as np
 
         audio = np.frombuffer(pcm16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-        if audio.size < 3200:  # < 0.2s
+        if audio.size < 3200 or np.max(np.abs(audio)) < 0.001:  # < 0.2s
             return ""
         kwargs = {
             "beam_size": 3 if audio.size >= 12000 else 1,
@@ -137,6 +146,8 @@ def transcribe_pcm16(
             kwargs["initial_prompt"] = _COMMAND_HINT_PROMPT
         elif hint_prompt:
             kwargs["initial_prompt"] = hint_prompt
+        if translate:
+            kwargs["task"] = "translate"
         if language:
             kwargs["language"] = language
         segments, _info = model.transcribe(audio, **kwargs)
@@ -147,10 +158,12 @@ def transcribe_pcm16(
                 continue
             no_speech = getattr(seg, "no_speech_prob", 0.0)
             avg_lp = getattr(seg, "avg_logprob", 0.0)
-            if no_speech > 0.78 or avg_lp < -1.45:
-                continue
+            # Never assemble a command by dropping an uncertain fragment.
+            # It could contain a negation or the intended target.
+            if no_speech > .65 or avg_lp < -1.15 or getattr(seg,"compression_ratio",0)>2.4:
+                return ""
             kept.append(txt)
         return " ".join(kept).strip()
     except Exception as exc:
-        logger.debug("Local STT transcription error: %s", exc)
+        logger.warning("Local STT transcription error: %s", exc)
         return ""

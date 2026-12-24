@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><style>
+body{font:14px system-ui;background:#12233b;color:white;width:310px;padding:15px}
+button,input{padding:10px;border-radius:7px;border:none;margin:4px 0}button{background:#76ebce;cursor:pointer}input{width:280px}
+p{line-height:1.5;overflow-wrap:anywhere}
+</style>
+<h2>Desktop AI Pet</h2>
+<p>Open a saved ChatGPT or Gemini conversation. Paste the code from the pet tray. Keep this tab open.</p>
+<input type=password placeholder="Session code" id=code>
+<button id=pair>Pair this conversation</button> <button id=stop>Stop</button>
+<p id=status>Then use /queue in Pet chat while a reply is generating.</p>
+<script src="pair.js"></script>

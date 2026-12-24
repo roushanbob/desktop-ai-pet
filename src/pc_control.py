@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ctypes
-from src import pc_plus
+from src import pc_plus, hinglish, app_catalog
 import datetime as dt
 import difflib
 import json
@@ -27,6 +27,7 @@ class PCAction:
     target: str = ""
     label: str = ""
     needs_confirm: bool = False
+    folder: str = ""
 
 
 # Strictly whitelisted safe Windows apps (no arbitrary shell execution)
@@ -201,14 +202,59 @@ _DEVANAGARI_MAP = (
 
 
 def _clean(text: str) -> str:
-    s = (text or "").strip()
-    for hi, en in _DEVANAGARI_MAP:
+    s = (text or "").strip().strip("।.!").strip()
+    # Match whole words. In particular "लो" must not corrupt another Hindi word.
+    for hi,en in _SPOKEN_WORDS:
         if hi in s:
-            s = s.replace(hi, f" {en} ")
-    return re.sub(r"\s+", " ", s).strip()
+            s = re.sub(r"(?<!\S)" + re.escape(hi) + r"(?!\S)", en, s)
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"^(?:bhai|yaar|please|zara)[ ,]+|[ ,]+(?:bhai|yaar|please)$","",s,flags=re.I)
+    s = re.sub(r" (?:khol dena|khol na|chala na|kholo na|khol do na)$"," kholo",s,flags=re.I)
+    return hinglish.level(s)
+
+
+_SPOKEN_WORDS = sorted(list(_DEVANAGARI_MAP) + [
+    ("भाई","bhai"), ("यार","yaar"), ("प्लीज","please"), ("ज़रा","zara"),
+    ("खोल देना","kholo"), ("खोल दे","kholo"), ("खोल ना","kholo"), ("चला ना","chala na"),
+    ("थोड़ी","thodi"), ("थोड़ी","thodi"), ("थोड़ा","thoda"), ("कम","kam"),
+    ("आवाज़","awaaz"), ("आवाज़","awaaz"), ("वॉल्युम","volume"), ("वॉल्यूम","volume"),
+    ("परसेंट","percent"), ("प्रतिशत","percent"), ("सेट","set"), ("कर","kar"),
+    ("मिनिमाइज","minimize"), ("मैक्सिमाइज","maximize"), ("को","ko"), ("गाना","song"),
+    ("ब्राइटनेस","brightness"), ("ओपन","open"), ("अभी","abhi"),
+], key=lambda pair: -len(pair[0]))
+
+
+def _literal_typing(text):
+    # Extract before normalizing fillers, punctuation, case or internal spaces.
+    m = re.fullmatch(r"(?:type|likho|dictate|टाइप करो|टाइप|लिखो)\s+(.+)|(.+?)\s+(?:type karo|type kar do|type kr do|likh do|likho)", text.strip(), re.I)
+    if m:
+        if m[2] and pc_plus.blocked(text):
+            return None
+        payload = m[1] or m[2]
+        if payload.lower() not in ("karo","kar do","voice") and len(payload)<=1000:
+            return PCAction("type_text", payload, "Type text", True)
+    return None
 
 
 def parse_pc_command(text: str) -> Optional[PCAction]:
+    literal = _literal_typing(text)
+    if literal:
+        return literal
+    query = _catalog_query(text)
+    if query:
+        return query
+    if pc_plus.blocked(text):
+        return None
+    action = _parse_single(text)
+    if not action:
+        return None
+    if action.kind not in ("status","time_date","list_windows","quick_math","clipboard","search_web","search_youtube"):
+        if re.search(r"[?？]|\b(?:kya|what|hai|hain|batao|problem|meaning|explain|matlab)\b", text, re.I):
+            return None
+    return action
+
+
+def _parse_single(text: str) -> Optional[PCAction]:
     """Parse a Hinglish or English PC control command into a safe PCAction, or None."""
     if pc_plus.blocked(text):
         return None
@@ -243,19 +289,6 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
         if cmd == "lock":
             return PCAction("lock", "", "Lock Windows screen", needs_confirm=True)
         return None
-
-    # 0. Voice Type / Dictate text directly at cursor ("type hello bhai", "likho good morning", "hello type kar do")
-    type_patterns = [
-        r"^(?:type|likho|dictate)\s+(.+)$",
-        r"^(.+?)\s+(?:type karo|type kar do|type kr do|likh do|likho)$",
-    ]
-    for pat in type_patterns:
-        m = re.match(pat, low)
-        if m:
-            # Preserve original casing from raw text when possible
-            typed = m.group(1).strip()
-            if typed and len(typed) >= 1 and typed not in ("karo", "kar do", "voice"):
-                return PCAction("type_text", typed, f"Type: {typed[:28]}")
 
     # 1. YouTube direct video play vs search (English & Hinglish)
     yt_play_patterns = [
@@ -319,30 +352,26 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
             if query:
                 return PCAction("search_web", query, f"Search Google: {query}")
 
-    # 3. Volume controls
-    if re.search(r"\b(unmute|mute)\b", low) or re.search(r"\b(awaaz|awaz|sound|volume)\s+(band|mute)\b", low):
-        return PCAction("volume", "mute", "Toggle mute")
-    if re.search(r"\b(volume|awaaz|awaz|sound)\s+(?:ko\s+)?(up|badhao|badha|tez|zyada|high|increase|louder)\b", low) or re.search(
-        r"\b(increase|raise|turn up)\s+(?:the\s+)?volume\b", low
-    ):
+    # Actions must match the entire request, not a keyword in a sentence.
+    cmd = re.sub(r"\s+(?:karo|kar do|kar|do|now|please|kar de)$", "", low)
+    if re.fullmatch(r"(?:volume |sound |awaz |awaaz )?(?:mute|unmute)|(?:volume|sound|awaaz|awaz) band", cmd):
+        mode = "unmute" if "unmute" in cmd else "mute"
+        return PCAction("volume", mode, mode.title())
+    if re.fullmatch(r"(?:volume|awaaz|awaz|sound)(?: ko)? (?:up|badhao|badha|tez|zyada|high|increase|louder)|(?:increase|raise|turn up)(?: the)? volume", cmd):
         return PCAction("volume", "up", "Increase volume")
-    if re.search(r"\b(volume|awaaz|awaz|sound)\s+(?:ko\s+)?(down|kam|ghatao|low|decrease|slow|quieter)\b", low) or re.search(
-        r"\b(decrease|lower|turn down)\s+(?:the\s+)?volume\b", low
-    ):
+    if re.fullmatch(r"(?:volume|awaaz|awaz|sound)(?: ko)? (?:down|kam|ghatao|low|decrease|slow|quieter)|(?:decrease|lower|turn down)(?: the)? volume", cmd):
         return PCAction("volume", "down", "Decrease volume")
 
     # 4. Media controls
     if re.fullmatch(r"(?:play|pause|play pause|play/pause|resume|gaana roko|music roko|music chalao|pause karo|play karo)", low):
         return PCAction("media", "play_pause", "Play / Pause media")
-    if re.search(r"\b(next track|next song|agla gaana|next music)\b", low):
+    if re.fullmatch(r"next track|next song|agla gaana|next music", cmd):
         return PCAction("media", "next", "Next track")
-    if re.search(r"\b(previous track|previous song|pichla gaana|prev song)\b", low):
+    if re.fullmatch(r"previous track|previous song|pichla gaana|prev song", cmd):
         return PCAction("media", "prev", "Previous track")
 
-    # 5. Screenshot (English, Hinglish, "screen short", and normalized Devanagari)
-    if re.search(r"\b(take a screenshot|take screenshot|screenshot|screen shot|screen short|capture screen|snap screen)\b", low):
-        if not any(q in low for q in ("what is a screenshot", "how to take", "kaise lete", "kya hota")):
-            return PCAction("screenshot", "", "Save screenshot")
+    if re.fullmatch(r"(?:take (?:a )?)?(?:screenshot|screen shot|screen short)(?: lo| le lo| lelo| lena| save)?|capture screen|snap screen",cmd):
+        return PCAction("screenshot", "", "Save screenshot")
 
     # 6. Battery / System status
     if re.search(r"\b(battery|cpu usage|ram usage|system status|pc status)\b", low) and any(
@@ -356,69 +385,67 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
     m_focus = re.match(r"^(?:switch\s+to|focus|go\s+to|bring)\s+(.+?)(?:\s+to\s+front|\s+window)?$", low)
     if not m_focus:
         m_focus = re.match(r"^(.+?)\s+(?:par\s+jao|pe\s+jao|samne\s+lao|ko\s+samne\s+lao)$", low)
-    if m_focus:
+    if m_focus and low not in ("pichhli window par jao","pichli window par jao"):
         f_app = re.sub(r"\b(?:the|karo|kar do|please|bhai|yaar|ko|app)\b", "", m_focus.group(1)).strip()
         if f_app and f_app not in ("window", "tab", "next", "previous", "desktop"):
             return PCAction("focus_app", f_app, f"Switch to {f_app.title()}")
-    m_min_app = re.match(r"^(?:minimize|minimise)\s+(.+)$", low)
-    if m_min_app:
-        t_app = re.sub(r"\b(?:the|karo|kar do|please|bhai|yaar|ko|app)\b", "", m_min_app.group(1)).strip()
-        if t_app and t_app not in ("window", "this", "current", "active", "karo", "it"):
-            return PCAction("window", f"minimize|{t_app}", f"Minimize {t_app.title()}")
-    if re.search(r"\b(minimize|minimise)\s+(?:this\s+|current\s+|active\s+)?window\b", low) or low in ("window minimize karo", "minimize karo", "minimize", "chhota karo"):
-        return PCAction("window", "minimize", "Minimize active window")
-    if re.search(r"\b(maximize|maximise)\s+(?:this\s+|current\s+|active\s+)?window\b", low) or low in ("window maximize karo", "maximize karo", "maximize", "bada karo"):
-        return PCAction("window", "maximize", "Maximize active window")
-    if re.search(r"\bclose\s+(?:this\s+|current\s+|active\s+)?window\b", low) or low in ("window band karo", "close window"):
-        return PCAction("window", "close", "Close active window", needs_confirm=True)
+    if cmd in ("sab minimize","minimize all","minimize all windows"):
+        return PCAction("hotkey", "minimize_all", "Minimize all windows")
+    if cmd in ("wapas bada", "phir se bada"):
+        return PCAction("window", "maximize|@last", "Maximize last minimized window")
+    cmd = re.sub(r" (?:chhota|chota)$", " minimize", cmd)
+    cmd = re.sub(r" (?:bada|bara)$", " maximize", cmd)
+    m_window = re.fullmatch(r"(minimi[sz]e|maximi[sz]e)(?: (.+))?|(.+?) (minimi[sz]e|maximi[sz]e)",cmd)
+    if m_window:
+        verb = (m_window[1] or m_window[4]).replace("ise","ize")
+        name = re.sub(r"^(?:the |is )|(?: ko| window| app)$", "", m_window[2] or m_window[3] or "").strip()
+        if name in ("", "window","this","current","active","it","is"):
+            return PCAction("window",verb,verb.title()+" active window")
+        if name != "sab" and app_catalog.key(name) and re.fullmatch(r"[\w .+&()#-]{1,100}", name):
+            return PCAction("window",verb+"|"+name,verb.title()+" "+name)
+        return None
+    if cmd in ("chhota","bada"):
+        return PCAction("window","minimize" if cmd=="chhota" else "maximize",cmd)
+    if cmd in ("sirf ye window band","sirf is window ko band","current window band","close window","close this window","close active window","close current window","window band","is window ko band","ye window band"):
+        return PCAction("window","close","Close active window",True)
+    if cmd in ("pichhli window par jao","pichli window par jao","previous window"):
+        return PCAction("hotkey","switch_window","Switch window")
 
     # 7b. Brightness controls (up / down / exact percentage)
-    m_br_num = re.search(r"\bbrightness\b.*?(\d{1,3})\s*%?", low) or re.search(r"(\d{1,3})\s*%?\s*\bbrightness\b", low)
+    m_br_num = re.fullmatch(r"(?:set )?brightness(?: ko| to)? *(\d{1,3}) *%?(?: pe| par)?(?: set| rakho)?|(\d{1,3}) *%? brightness", cmd)
     if m_br_num:
-        val = max(5, min(100, int(m_br_num.group(1))))
-        return PCAction("brightness", str(val), f"Set brightness to {val}%")
-    if re.search(r"\bbrightness\b.*\b(up|badhao|badha|zyada|high|increase|full|max|tez)\b", low) or re.search(
-        r"\b(increase|raise|full|max)\s+(?:the\s+)?brightness\b", low
-    ):
+        val = int(m_br_num[1] or m_br_num[2])
+        if 5<=val<=100:
+            return PCAction("brightness", str(val), f"Set brightness to {val}%")
+        return None
+    if re.fullmatch(r"brightness (up|badhao|badha|zyada|high|increase|tez)|(increase|raise) (?:the )?brightness",cmd):
         return PCAction("brightness", "up", "Increase brightness")
-    if re.search(r"\bbrightness\b.*\b(down|kam|ghatao|low|decrease|dim|min)\b", low) or re.search(
-        r"\b(decrease|lower|dim)\s+(?:the\s+)?brightness\b", low
-    ):
+    if re.fullmatch(r"brightness (down|kam|ghatao|low|decrease|dim)|(decrease|lower|dim) (?:the )?brightness",cmd):
         return PCAction("brightness", "down", "Decrease brightness")
+    if cmd in ("brightness full","full brightness","brightness max","max brightness","brightness min"):
+        val = "5" if cmd.endswith(" min") else "100"
+        return PCAction("brightness", val, f"Set brightness to {val}%")
 
-    # 7c. Wi-Fi controls
-    if re.search(r"\b(wi-?fi)\b", low):
-        if re.search(r"\b(off|band|disable|disconnect|turn off|switch off)\b", low):
-            return PCAction("wifi", "off", "Turn Wi-Fi off")
-        if re.search(r"\b(on|chalu|enable|connect|turn on|switch on)\b", low):
-            return PCAction("wifi", "on", "Turn Wi-Fi on")
-        if re.search(r"\b(settings|open|kholo)\b", low):
-            return PCAction("wifi", "settings", "Open Wi-Fi settings")
+    radio = re.fullmatch(r"(?:(?:turn|switch) )?(wi-?fi|bluetooth|blue tooth|blitooth)(?: ko)? (off|on|band|chalu|enable|disable|disconnect|connect|settings|kholo|open)|(?:turn |switch |open )?(off|on|enable|disable|disconnect|connect|open) (wi-?fi|bluetooth)",cmd)
+    if radio:
+        kind = "wifi" if (radio[1] or radio[4]).startswith("wi") else "bluetooth"
+        word = radio[2] or radio[3]
+        state = "off" if word in ("off","band","disconnect","disable") else "settings" if word in ("open","kholo","settings") else "on"
+        return PCAction(kind,state,kind.title()+" "+state,state=="off")
+    if re.fullmatch(r"(?:open )?(?:wifi|wi-fi|bluetooth) settings(?: kholo)?",cmd):
+        return PCAction("bluetooth" if "bluetooth" in cmd else "wifi","settings","Open radio settings")
+    if re.search(r"\b(?:wifi|wi-fi|bluetooth)\b",low):
+        return None
 
-    # 7d. Bluetooth controls
-    if re.search(r"\b(bluetooth|blitooth|blue tooth)\b", low):
-        if re.search(r"\b(off|band|disable|disconnect|turn off|switch off)\b", low):
-            return PCAction("bluetooth", "off", "Turn Bluetooth off")
-        if re.search(r"\b(on|chalu|enable|connect|turn on|switch on)\b", low):
-            return PCAction("bluetooth", "on", "Turn Bluetooth on")
-        if re.search(r"\b(settings|open|kholo)\b", low):
-            return PCAction("bluetooth", "settings", "Open Bluetooth settings")
-
-    # 7e. Power controls (Shutdown / Restart / Sleep — ALWAYS requires confirmation!)
-    if re.search(r"\b(cancel\s+shutdown|shutdown\s+cancel|abort\s+shutdown)\b", low):
-        return PCAction("power", "cancel", "Cancel scheduled shutdown")
-    if re.search(r"\b(shut\s*down|sutdown)\b", low) or re.search(r"\b(pc|laptop|computer|system)\s+band\s+karo\b", low):
-        return PCAction("power", "shutdown", "Shut down PC", needs_confirm=True)
-    if re.search(r"\b(restart|reboot)\s*(?:the\s+)?(?:pc|laptop|computer|system)?\b", low) and any(
-        w in low for w in ("pc", "laptop", "computer", "system", "karo", "now")
-    ) or low in ("restart", "reboot", "restart pc", "pc restart karo"):
-        return PCAction("power", "restart", "Restart PC", needs_confirm=True)
-    if re.search(r"\b(sleep\s+(?:the\s+)?(?:pc|laptop|computer|mode)|(?:pc|laptop|computer)\s+sleep)\b", low):
-        return PCAction("power", "sleep", "Put PC to sleep", needs_confirm=True)
-
-    # 8. Lock PC (requires confirmation)
-    if re.search(r"\b(lock\s+(?:the\s+)?(?:pc|screen|computer|laptop)|(?:pc|screen|laptop)\s+lock\s+karo)\b", low):
-        return PCAction("lock", "", "Lock Windows screen", needs_confirm=True)
+    if cmd in ("cancel shutdown","shutdown cancel","abort shutdown"):
+        return PCAction("power","cancel","Cancel scheduled shutdown",True)
+    power = re.fullmatch(r"(?:(?:pc|laptop|computer|system) (?:ko )?)?(shut ?down|restart|reboot|sleep)(?: (?:the )?(?:pc|laptop|computer|system|mode))?",cmd)
+    if power or cmd in ("pc band","computer band","laptop band","system band"):
+        verb = power[1].replace(" ","") if power else "shutdown"
+        verb = "restart" if verb=="reboot" else verb
+        return PCAction("power",verb,"PC "+verb,True)
+    if re.fullmatch(r"lock (?:the )?(?:pc|screen|computer|laptop)|(?:pc|screen|laptop) lock",cmd):
+        return PCAction("lock", "", "Lock Windows screen", True)
 
     # 8b. Offline Time & Date
     if re.search(r"\b(what(?:'s| is)?\s+(?:the\s+)?time|current\s+time|time\s+kya\s+hua|kya\s+time\s+hai|kitna\s+baja|samay\s+kya)\b", low) or low in ("time", "time batao"):
@@ -446,6 +473,11 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
         return PCAction("timer", str(secs), f"Set timer for {num} {unit_lbl}")
 
     # 8e. Safe Browser / Desktop Hotkeys (offline, 0 API)
+    if cmd in ("undo","select all","sab select","new line","nayi line","last word delete","delete last word","back","go back","wapas jao"):
+        key = {"sab select":"select_all","select all":"select_all","undo":"undo","new line":"newline","nayi line":"newline","last word delete":"delete_word","delete last word":"delete_word"}.get(cmd,"back")
+        return PCAction("hotkey",key,cmd, key=="delete_word")
+    if cmd in ("current tab band","sirf ye tab band","is tab ko band","close current tab","close this tab"):
+        return PCAction("hotkey","close_tab","Close current tab",True)
     hotkey_rules = [
         (r"\b(?:new\s+tab|naya\s+tab)\b", "new_tab", "Open new tab"),
         (r"\b(?:close\s+tab|tab\s+band)\b", "close_tab", "Close current tab"),
@@ -458,8 +490,8 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
         (r"\b(?:task\s+view|all\s+windows)\b", "task_view", "Open Task View"),
     ]
     for pat, hk, lbl in hotkey_rules:
-        if re.search(pat, low):
-            return PCAction("hotkey", hk, lbl)
+        if re.fullmatch(pat, re.sub(r" (?:kholo|open)$", "", cmd)):
+            return PCAction("hotkey", hk, lbl, hk=="close_tab")
     if low in ("copy", "copy karo", "copy kar do"):
         return PCAction("hotkey", "copy", "Copy (Ctrl+C)")
     if low in ("paste", "paste karo", "paste kar do"):
@@ -467,16 +499,14 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
     if low in ("save", "save karo", "save kar do", "file save karo"):
         return PCAction("hotkey", "save", "Save (Ctrl+S)")
 
-    # 8f. Clipboard quick actions
-    if re.search(r"\b(?:clear\s+clipboard|clipboard\s+(?:clear|saaf|khali))\b", low):
-        return PCAction("clipboard", "clear", "Clear clipboard")
-    if re.search(r"\b(?:read\s+clipboard|what(?:'s| is)\s+in\s+(?:my\s+)?clipboard|clipboard\s+(?:me|mein)\s+kya)\b", low):
-        return PCAction("clipboard", "read", "Read clipboard")
+    if cmd in ("clear clipboard","clipboard clear","clipboard saaf","clipboard khali"):
+        return PCAction("clipboard","clear","Clear clipboard",True)
+    if low in ("read clipboard","clipboard dikhao","clipboard me kya hai","clipboard mein kya hai","what is in my clipboard","what's in my clipboard","what is in clipboard"):
+        return PCAction("clipboard","read","Show clipboard in chat",True)
 
-    # 8g. Find & open local file ("find file resume", "downloads mein resume dhoondo", "open file budget")
     file_pats = [
         r"^(?:find|search|open|locate)\s+file\s+(.+)$",
-        r"^(?:downloads?|desktop|documents?)\s+(?:me|mein|pe)\s+(.+?)\s+(?:file\s+)?(?:dhoondo|dhundo|find|search|kholo|open)$",
+        r"^(?:downloads?|desktop|documents?|pictures|music|videos)\s+(?:me|mein|pe)\s+(.+?)\s+(?:file\s+)?(?:dhoondo|dhundo|find|search|kholo|open)$",
         r"^(.+?)\s+file\s+(?:dhoondo|dhundo|kholo|open karo|find karo)$",
     ]
     for pat in file_pats:
@@ -484,19 +514,27 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
         if m:
             q = re.sub(r"\s+(?:karo|kar do|please|file)$", "", m.group(1).strip())
             if q and len(q) >= 2:
-                return PCAction("find_file", q, f"Find file: {q}")
+                folder = pc_plus.FOLDERS.get({"download":"downloads","document":"documents"}.get(low.split()[0],low.split()[0]),"")
+                return PCAction("find_file", q, f"Find file: {q}", True, folder)
 
+    all_windows = re.fullmatch(r"(.+?) ki (?:saari|sari|sabhi) windows band|close all (.+?) windows",cmd)
+    if all_windows:
+        name = all_windows[1] or all_windows[2]
+        if name in _CLOSE_EXE_ALIASES:
+            return PCAction("close_all",name,"Close all "+name+" windows",True)
+        return None
     # 8h. Close specific named app (confirmation-gated)
     close_app_pats = [
-        r"^(?:close|kill|exit|quit|band karo)\s+([a-z0-9 ._-]{2,30})$",
-        r"^([a-z0-9 ._-]{2,30})\s+(?:band karo|band kar do|close karo|close kar do|exit karo)$",
+        r"^(?:close|kill|exit|quit|band karo)\s+([\w .+&()#-]{1,100})$",
+        r"^([\w .+&()#-]{1,100})\s+(?:band|close|exit)(?: karo| kar do| kar de)?$",
     ]
     for pat in close_app_pats:
         m = re.match(pat, low)
         if m:
             app_q = m.group(1).strip()
+            app_q = app_q.removesuffix(" ko")
             if app_q not in ("window", "this window", "active window", "current window", "tab", "wifi", "wi-fi", "bluetooth", "pc", "laptop", "computer", "typing", "dictation"):
-                if app_q in APP_ALIASES or _find_installed_app(app_q) is not None:
+                if app_catalog.key(app_q) and app_q not in ("sab", "all", "everything"):
                     return PCAction("close_app", app_q, f"Close {app_q.title()}", needs_confirm=True)
 
     # 9. Open whitelisted app or website
@@ -512,23 +550,25 @@ def parse_pc_command(text: str) -> Optional[PCAction]:
             if action is not None:
                 return action
 
-    # Layer 3: Check self-learned offline cache (0 API)
-    learned = lookup_learned_command(raw)
-    if learned:
-        return learned[0]
-
     return None
 
 
 def _match_open_target(target: str) -> Optional[PCAction]:
-    key = target.lower().strip(" .!?")
-    key = re.sub(r"^(?:the|my|app)\s+", "", key)
+    key = target.lower().strip(" .!?").removesuffix(" ko")
+    if key.startswith(("my ", "the ", "app ")) and key not in scan_installed_apps():
+        key = re.sub(r"^(?:the|my|app)\s+", "", key)
     if key in FOLDER_ALIASES:
         label, folder_name = FOLDER_ALIASES[key]
         return PCAction("open_folder", folder_name, f"Open {label} folder")
+    if key.endswith(" app") and key not in scan_installed_apps() and key[:-4] in scan_installed_apps():
+        key = key[:-4]
     if key in APP_ALIASES:
         label, cmd = APP_ALIASES[key]
         return PCAction("open_app", cmd, f"Open {label}")
+    apps = scan_installed_apps()
+    if key in apps:
+        display, path = apps[key]
+        return PCAction("open_app", path, f"Open {display} ({path})", True)
     if key in SITE_ALIASES:
         label, url = SITE_ALIASES[key]
         return PCAction("open_url", url, f"Open {label}")
@@ -536,10 +576,13 @@ def _match_open_target(target: str) -> Optional[PCAction]:
         url = key if key.startswith(("http://", "https://")) else f"https://{key}"
         return PCAction("open_url", url, f"Open {key}")
     # Auto-discovered Windows Start Menu apps (fuzzy offline match, 0 API)
-    installed = _find_installed_app(key)
+    matches = app_catalog.candidates(key, apps, fuzzy=True)
+    if len(matches)>1:
+        return PCAction("choose_app", key, "Choose app")
+    installed = matches[0] if matches else None
     if installed is not None:
         disp_name, lnk_path = installed
-        return PCAction("open_app", lnk_path, f"Open {disp_name}")
+        return PCAction("open_app", lnk_path, f"Open {disp_name} ({lnk_path})",True)
     return None
 
 
@@ -614,7 +657,7 @@ def _try_launch_installed_webapp(app_name: str) -> bool:
             continue
         try:
             for lnk in root.rglob("*.lnk"):
-                if lnk.stem.lower() == target_low or target_low in lnk.stem.lower():
+                if lnk.stem.lower() == target_low:
                     os.startfile(str(lnk))
                     return True
         except Exception:
@@ -697,48 +740,6 @@ def _resolve_youtube_first_video_url(query: str) -> str:
     return search_url
 
 
-def _try_search_open_youtube_app(query: str) -> bool:
-    """If a standalone YouTube app/PWA window is already open on Windows, focus its search bar (/) and search."""
-    if sys.platform != "win32":
-        return False
-    try:
-        import win32gui
-        target_hwnd = 0
-
-        def _enum_cb(hwnd, _):
-            nonlocal target_hwnd
-            if target_hwnd or not win32gui.IsWindowVisible(hwnd):
-                return
-            title = (win32gui.GetWindowText(hwnd) or "").strip()
-            low = title.lower()
-            if "youtube" in low and "google chrome" not in low and "microsoft edge" not in low:
-                target_hwnd = hwnd
-
-        win32gui.EnumWindows(_enum_cb, None)
-        if not target_hwnd:
-            return False
-        win32gui.ShowWindow(target_hwnd, 9)  # SW_RESTORE
-        win32gui.SetForegroundWindow(target_hwnd)
-        time.sleep(0.25)
-        # Press '/' (VK_OEM_2 = 0xBF) to jump directly into YouTube's search bar
-        _tap_vk(0xBF)
-        time.sleep(0.15)
-        user32 = ctypes.windll.user32
-        user32.keybd_event(0x11, 0, 0, 0)
-        user32.keybd_event(ord("A"), 0, 0, 0)
-        user32.keybd_event(ord("A"), 0, 0x0002, 0)
-        user32.keybd_event(0x11, 0, 0x0002, 0)
-        time.sleep(0.08)
-        from src.voice_typing import paste_text_at_cursor
-        if not paste_text_at_cursor(query):
-            return False
-        time.sleep(0.12)
-        _tap_vk(0x0D)  # VK_RETURN
-        return True
-    except Exception:
-        return False
-
-
 def _set_windows_brightness(mode: str) -> Tuple[bool, str]:
     if sys.platform != "win32":
         return False, "Brightness control is supported on Windows."
@@ -784,7 +785,7 @@ def _toggle_windows_radio(kind: str, state: str) -> Tuple[bool, str]:
         return False, f"{label} control is supported on Windows."
     if state == "settings":
         os.startfile(settings_uri)
-        return True, f"Opened {label} settings"
+        return True, f"Requested {label} settings."
 
     target_kind = "WiFi" if kind == "wifi" else "Bluetooth"
     target_state = "On" if state == "on" else "Off"
@@ -815,7 +816,7 @@ def _toggle_windows_radio(kind: str, state: str) -> Tuple[bool, str]:
     except Exception:
         pass
     os.startfile(settings_uri)
-    return False, f"Could not verify {label} {state}. Settings opened."
+    return False, f"Could not verify {label} {state}. Requested settings."
 
 
 def _open_url_smart(url: str) -> str:
@@ -938,7 +939,10 @@ def _system_status() -> Tuple[bool, str]:
     cpu = psutil.cpu_percent(interval=0.1)
     ram = psutil.virtual_memory().percent
     parts = [f"CPU {cpu:.0f}%", f"RAM {ram:.0f}%"]
-    batt = getattr(psutil, "sensors_battery", lambda: None)()
+    try:
+        batt = getattr(psutil, "sensors_battery", lambda: None)()
+    except (OSError, NotImplementedError):
+        batt = None
     if batt is not None:
         plug = "charging" if batt.power_plugged else "on battery"
         parts.insert(0, f"Battery {batt.percent:.0f}% ({plug})")
@@ -948,50 +952,54 @@ def _system_status() -> Tuple[bool, str]:
 def execute_pc_action(action: PCAction) -> Tuple[bool, str]:
     """Execute a validated whitelisted PCAction and return (ok, human_message)."""
     try:
-        if action.kind == "type_text":
-            from src.voice_typing import paste_text_at_cursor
-            ok = paste_text_at_cursor(action.target)
-            return (True, f"Typed: {action.target[:40]}") if ok else (False, "Could not type at cursor.")
+        from src.pc_targets import disabled
+        reason = disabled(action)
+        if reason:
+            return False, reason
+        if action.kind in ("type_text","hotkey","window","close_app","close_all","focus_app","find_file"):
+            return False, "Select a target in the desktop app first."
 
         if action.kind == "open_url":
             site_name = action.label.replace("Open ", "").strip()
             if site_name.lower() == "youtube" and _try_launch_installed_webapp("YouTube"):
-                return True, "Opened YouTube app"
+                return True, "YouTube app launch requested."
             opened_in = _open_url_smart(action.target)
             return True, f"Sent {site_name} to {opened_in}"
 
         if action.kind == "play_youtube":
             video_url = _resolve_youtube_first_video_url(action.target)
             opened_in = _open_url_smart(video_url)
-            return True, f"Playing on YouTube ({opened_in}): {action.target}"
+            return True, f"Sent to YouTube ({opened_in}): {action.target}"
 
         if action.kind == "play_music":
             if _is_spotify_installed():
                 q = urllib.parse.quote(action.target)
                 os.startfile(f"spotify:search:{q}")
-                return True, f"Playing in Spotify: {action.target}"
+                return True, f"Search sent to Spotify: {action.target}"
             video_url = _resolve_youtube_first_video_url(action.target)
             opened_in = _open_url_smart(video_url)
-            return True, f"Spotify not found — playing on YouTube ({opened_in}): {action.target}"
+            return True, f"Spotify not found — sent to YouTube ({opened_in}): {action.target}"
 
         if action.kind == "search_youtube":
-            if _try_search_open_youtube_app(action.target):
-                return True, f"Searched in YouTube app: {action.target}"
             q = urllib.parse.quote_plus(action.target)
             opened_in = _open_url_smart(f"https://www.youtube.com/results?search_query={q}")
-            return True, f"YouTube search opened in {opened_in}: {action.target}"
+            return True, f"YouTube search sent to {opened_in}: {action.target}"
 
         if action.kind == "search_web":
             q = urllib.parse.quote_plus(action.target)
             opened_in = _open_url_smart(f"https://www.google.com/search?q={q}")
-            return True, f"Google search opened in {opened_in}: {action.target}"
+            return True, f"Google search sent to {opened_in}: {action.target}"
 
         if action.kind == "open_app":
             if sys.platform != "win32":
                 return False, "App launch is supported on Windows."
             import shutil
             cmd = action.target
-            if cmd.endswith(":"):
+            if cmd.startswith("shell:AppsFolder\\"):
+                if cmd not in {path for _,path in scan_installed_apps().values()}:
+                    return False, "App registration changed. Refresh apps."
+                subprocess.Popen([str(Path(os.environ["SystemRoot"])/"explorer.exe"), cmd])
+            elif cmd.endswith(":"):
                 os.startfile(cmd)
             else:
                 resolved = shutil.which(cmd) or cmd
@@ -1027,13 +1035,7 @@ def execute_pc_action(action: PCAction) -> Tuple[bool, str]:
             }.get(action.target)
             if vk is not None:
                 _tap_vk(vk, times=1)
-                return True, action.label
-
-        if action.kind == "window":
-            return _control_user_window(action.target)
-
-        if action.kind == "focus_app":
-            return _focus_named_app(action.target)
+                return True, "Media key sent. Check playback."
 
         if action.kind == "list_windows":
             return _list_open_windows_summary()
@@ -1048,24 +1050,22 @@ def execute_pc_action(action: PCAction) -> Tuple[bool, str]:
             if sys.platform != "win32":
                 return False, "Power controls are supported on Windows."
             cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if action.target == "shutdown":
-                subprocess.Popen(["shutdown", "/s", "/t", "5"], creationflags=cf)
-                return True, "Shutting down PC in 5 seconds..."
-            if action.target == "restart":
-                subprocess.Popen(["shutdown", "/r", "/t", "5"], creationflags=cf)
-                return True, "Restarting PC in 5 seconds..."
-            if action.target == "cancel":
-                subprocess.Popen(["shutdown", "/a"], creationflags=cf)
-                return True, "Scheduled shutdown cancelled"
+            if action.target in ("shutdown","restart","cancel"):
+                args = {"shutdown":["/s","/t","5"],"restart":["/r","/t","5"],"cancel":["/a"]}
+                proc = subprocess.run(["shutdown", *args[action.target]], creationflags=cf, timeout=4, capture_output=True)
+                if proc.returncode:
+                    return False, "Windows rejected the power request."
+                return True, "Windows accepted the request: "+action.target
             if action.target == "sleep":
                 subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], creationflags=cf)
-                return True, "Putting PC to sleep..."
+                return True, "Sleep requested."
 
         if action.kind == "lock":
             if sys.platform != "win32":
                 return False, "Screen lock is supported on Windows."
-            ctypes.windll.user32.LockWorkStation()
-            return True, "Screen locked"
+            if not ctypes.windll.user32.LockWorkStation():
+                return False, "Windows rejected the lock request."
+            return True, "Lock requested."
 
         if action.kind == "screenshot":
             return _take_screenshot()
@@ -1088,16 +1088,7 @@ def execute_pc_action(action: PCAction) -> Tuple[bool, str]:
                 return False, f"Folder not found: {action.target}"
             if sys.platform == "win32":
                 os.startfile(str(folder))
-            return True, f"Opened {action.target} folder"
-
-        if action.kind == "hotkey":
-            return _execute_hotkey(action.target)
-
-        if action.kind == "close_app":
-            return _close_named_app(action.target)
-
-        if action.kind == "find_file":
-            return _find_and_open_file(action.target)
+            return True, f"Open request sent for {action.target}."
 
         if action.kind == "timer":
             return _start_quick_timer(action.target)
@@ -1118,12 +1109,16 @@ _INSTALLED_APPS_CACHE: Optional[Dict[str, Tuple[str, str]]] = None
 _TIMER_CALLBACK: Optional[Callable[[str], None]] = None
 
 HOTKEY_SPECS: Dict[str, Tuple[List[int], str]] = {
+    "delete_word": ([0x11,0x08], "Delete word"),
+    "newline": ([0x10,0x0D], "New line"),
+    "back": ([0x12,0x25], "Back"),
     "new_tab": ([0x11, 0x54], "Opened new tab"),                    # Ctrl+T
     "close_tab": ([0x11, 0x57], "Closed tab"),                      # Ctrl+W
     "reopen_tab": ([0x11, 0x10, 0x54], "Reopened closed tab"),      # Ctrl+Shift+T
     "next_tab": ([0x11, 0x09], "Switched to next tab"),             # Ctrl+Tab
     "prev_tab": ([0x11, 0x10, 0x09], "Switched to previous tab"),   # Ctrl+Shift+Tab
     "switch_window": ([0x12, 0x09], "Switched window"),             # Alt+Tab
+    "minimize_all": ([0x5B, 0x4D], "Minimized windows"),
     "show_desktop": ([0x5B, 0x44], "Toggled desktop"),              # Win+D
     "task_view": ([0x5B, 0x09], "Opened Task View"),                # Win+Tab
     "refresh": ([0x11, 0x52], "Refreshed page"),                    # Ctrl+R
@@ -1135,7 +1130,7 @@ HOTKEY_SPECS: Dict[str, Tuple[List[int], str]] = {
 }
 
 ALLOWED_ACTION_KINDS = frozenset({
-    "open_app", "close_app", "open_url", "open_folder",
+    "open_app", "close_app", "open_url", "open_folder", "list_apps", "check_app", "choose_app",
     "play_youtube", "play_music", "search_youtube", "search_web",
     "volume", "media", "brightness", "wifi", "bluetooth",
     "window", "focus_app", "list_windows", "hotkey", "timer", "find_file", "clipboard",
@@ -1150,68 +1145,66 @@ def register_timer_callback(cb: Optional[Callable[[str], None]]) -> None:
     _TIMER_CALLBACK = cb
 
 
-def scan_installed_apps(force_refresh: bool = False) -> Dict[str, Tuple[str, str]]:
-    """Scan Windows Start Menu shortcuts (.lnk) once and cache lowercase_name -> (Display, Path)."""
-    global _INSTALLED_APPS_CACHE
+_APP_PATHS = {}
+_SCAN_LOCK = threading.Lock()
+
+
+def scan_installed_apps(force_refresh=False):
+    global _INSTALLED_APPS_CACHE, _APP_PATHS
     if _INSTALLED_APPS_CACHE is not None and not force_refresh:
         return _INSTALLED_APPS_CACHE
-    found: Dict[str, Tuple[str, str]] = {}
-    if sys.platform == "win32":
-        roots = [
-            Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-            Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-        ]
-        skip_words = ("uninstall", "readme", "help", "documentation", "manual", "license")
-        for root in roots:
-            if not root.exists():
-                continue
+    with _SCAN_LOCK:
+        if _INSTALLED_APPS_CACHE is not None and not force_refresh:
+            return _INSTALLED_APPS_CACHE
+        if sys.platform == "win32":
             try:
-                for lnk in root.rglob("*.lnk"):
-                    stem = lnk.stem.strip()
-                    low = stem.lower()
-                    if not low or any(sw in low for sw in skip_words):
-                        continue
-                    found.setdefault(low, (stem, str(lnk)))
+                apps, paths = app_catalog.discover()
+                _APP_PATHS, _INSTALLED_APPS_CACHE = paths, apps
             except Exception:
-                continue
-    _INSTALLED_APPS_CACHE = found
-    return found
+                return _INSTALLED_APPS_CACHE or {}
+        else:
+            _INSTALLED_APPS_CACHE = {}
+        return _INSTALLED_APPS_CACHE
 
 
-def _find_installed_app(query: str, apps_override: Optional[Dict[str, Tuple[str, str]]] = None) -> Optional[Tuple[str, str]]:
-    """Fuzzy-match a spoken app name against discovered Windows Start Menu apps."""
-    q = (query or "").lower().strip()
-    if not q or len(q) < 2:
-        return None
-    apps = apps_override if apps_override is not None else scan_installed_apps()
-    if not apps:
-        return None
-    if q in apps:
-        return apps[q]
-    # Prefix / whole-word substring match
-    for k, v in apps.items():
-        if k.startswith(q + " ") or re.search(rf"\b{re.escape(q)}\b", k):
-            return v
-    matches = difflib.get_close_matches(q, list(apps.keys()), n=1, cutoff=0.76)
-    if matches:
-        return apps[matches[0]]
-    return None
+def _find_installed_app(query, apps_override=None):
+    apps = scan_installed_apps() if apps_override is None else apps_override
+    matches = app_catalog.candidates(query, apps, fuzzy=True)
+    return matches[0] if len(matches)==1 else None
+
+
+def _catalog_query(text):
+    t = pc_plus.normalize(_clean(text)).lower().strip(" ?.!")
+    if re.fullmatch(r"(?:(?:mere |my )?(?:pc|computer|laptop) (?:me|mein) )?(?:kaun kaun (?:se )?|kon kon (?:se )?)?(?:installed apps|apps installed|apps install|apps)(?: ki list| list)?(?: dikhao| batao| hai| hain| hai kya)", t) or t in (
+            "list installed apps","show installed apps","installed apps","list apps","refresh apps",
+            "what apps are installed","which apps are installed","apps refresh karo"):
+        return PCAction("list_apps", "", "Installed apps")
+    if t in ("kaun kaun se apps khule hain","kon kon se apps khule hai","abhi kya kya chal raha hai","running apps dikhao","kya kya khula hai"):
+        return PCAction("list_windows", "", "Running apps")
+    m = re.fullmatch(r"(?:is (.+?) installed|(.+?) (?:installed|install) (?:hai|hai kya|kya))", t)
+    if m:
+        return PCAction("check_app", m[1] or m[2], "Check installed apps")
 
 
 def _execute_hotkey(name: str) -> Tuple[bool, str]:
-    spec = HOTKEY_SPECS.get((name or "").lower().strip())
+    direct = {"enter": ([13],"Enter"), "tab": ([9],"Tab"), "backspace": ([8],"Backspace")}
+    spec = HOTKEY_SPECS.get((name or "").lower().strip()) or direct.get(name)
     if spec is None:
         return False, f"Unknown hotkey: {name}"
     vks, label = spec
     if sys.platform != "win32":
         return False, "Hotkeys are supported on Windows."
     try:
-        user32 = ctypes.windll.user32
-        for vk in vks:
-            user32.keybd_event(vk, 0, 0, 0)
-        for vk in reversed(vks):
-            user32.keybd_event(vk, 0, 0x0002, 0)
-        return True, label
+        from src import dictation_ui as editor
+        if editor.modifiers():
+            return False, "Release modifier keys and try again."
+        events = [editor.Input(1, editor.Payload(key=editor.Key(vk,0,flags,0,0)))
+                  for flags,keys in ((0,vks),(2,reversed(vks))) for vk in keys]
+        batch = (editor.Input*len(events))(*events)
+        sent = ctypes.windll.user32.SendInput(len(events),batch,ctypes.sizeof(editor.Input))
+        if sent!=len(events):
+            return False, "Windows did not accept the full shortcut."
+        return True, f"Shortcut sent ({name}). Result not verified."
     except Exception as exc:
         return False, f"Hotkey failed: {exc}"
 
@@ -1303,100 +1296,22 @@ def _list_user_windows() -> List[Tuple[int, str, str, bool]]:
 
 
 def get_live_pc_context(max_windows: int = 10) -> str:
-    """Build a compact 1-line live summary of currently open Windows apps for the AI planner."""
-    wins = _list_user_windows()
-    if not wins:
-        return ""
-    active = next((w for w in wins if not w[3]), wins[0])
-    seen: List[str] = []
-    for _hwnd, title, pname, is_min in wins:
-        short_title = title[:42]
-        entry = f"{short_title} ({pname})" if pname else short_title
-        if is_min:
-            entry += " [minimized]"
-        if entry not in seen:
-            seen.append(entry)
-        if len(seen) >= max_windows:
-            break
-    return f"Active user window: {active[1][:50]} ({active[2]}) | Open windows: {'; '.join(seen)}"
+    """Legacy interface. Never supply window titles to the planner."""
+    return ""
 
 
 def _window_matches_app(title: str, proc_name: str, app_hint: str) -> bool:
     key = (app_hint or "").lower().strip()
     if not key:
         return False
-    t_low = (title or "").lower()
     p_low = (proc_name or "").lower()
     p_stem = p_low[:-4] if p_low.endswith(".exe") else p_low
-    if key in t_low or key in p_stem:
+    if key == p_stem:
         return True
     for exe in _CLOSE_EXE_ALIASES.get(key, ()):
         if p_low == exe.lower():
             return True
     return False
-
-
-def _control_user_window(target: str) -> Tuple[bool, str]:
-    """Minimize, maximize, or close the real active user window (or named app) — NEVER DesktopPetAI itself."""
-    if sys.platform != "win32":
-        return False, "Window control is supported on Windows."
-    parts = (target or "").split("|", 1)
-    verb = parts[0].strip().lower()
-    app_hint = parts[1].strip() if len(parts) > 1 else ""
-
-    wins = _list_user_windows()
-    chosen = None
-    if app_hint:
-        for w in wins:
-            if _window_matches_app(w[1], w[2], app_hint):
-                chosen = w
-                break
-        if chosen is None:
-            return False, f"Could not find an open window for {app_hint}."
-    else:
-        for w in wins:
-            if verb in ("minimize", "close") and w[3]:
-                continue
-            chosen = w
-            break
-        if chosen is None and wins:
-            chosen = wins[0]
-
-    if chosen is None:
-        return False, "No active user window found."
-
-    hwnd, title, _pname, _is_min = chosen
-    user32 = ctypes.windll.user32
-    short_name = title.split(" - ")[-1][:36] if " - " in title else title[:36]
-    if verb == "minimize":
-        user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
-        return bool(user32.IsIconic(hwnd)), f"Minimize requested for {short_name}"
-    if verb == "maximize":
-        user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
-        return bool(user32.IsZoomed(hwnd)), f"Maximize requested for {short_name}"
-    if verb == "close":
-        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
-        time.sleep(.25)
-        return not user32.IsWindow(hwnd), f"Close requested for {short_name}"
-    return False, f"Unsupported window action: {verb}"
-
-
-def _focus_named_app(app_name: str) -> Tuple[bool, str]:
-    """Bring an already-open app window to the foreground (restoring it if minimized)."""
-    if sys.platform != "win32":
-        return False, "Window switching is supported on Windows."
-    wins = _list_user_windows()
-    for hwnd, title, pname, is_min in wins:
-        if _window_matches_app(title, pname, app_name):
-            user32 = ctypes.windll.user32
-            if is_min:
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            try:
-                user32.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
-            return user32.GetForegroundWindow()==hwnd, f"Switch requested for {title[:40]}"
-    return False, f"{app_name.title()} is not currently open."
 
 
 def _list_open_windows_summary() -> Tuple[bool, str]:
@@ -1411,69 +1326,59 @@ def _list_open_windows_summary() -> Tuple[bool, str]:
     return True, "Open windows: " + ", ".join(names)
 
 
-def _close_named_app(app_name: str) -> Tuple[bool, str]:
-    """Reliably close standard desktop apps, Electron apps, and Microsoft Store UWP apps (e.g. WhatsApp)."""
-    if sys.platform != "win32":
-        return False, "Closing apps is supported on Windows."
-    key = (app_name or "").lower().strip()
-    if not key:
-        return False, "Invalid app name."
-
-    user32 = ctypes.windll.user32
-    matches = [hwnd for hwnd,title,pname,_ in _list_user_windows()
-               if _window_matches_app(title,pname,key)]
-    if not matches:
-        return False, f"No matching window for {app_name}"
-    for hwnd in matches:
-        user32.PostMessageW(hwnd, 0x0010, 0, 0)
-    for _ in range(10):
-        if not any(user32.IsWindow(hwnd) for hwnd in matches):
-            return True, f"Closed {app_name} windows"
-        time.sleep(.08)
-    return False, "Window still open. Check for a save prompt."
+def _find_and_open_file(query, search_roots=None):
+    """Compatibility lookup. File opening requires the app's selection dialog."""
+    from src.pc_targets import find_files
+    matches = find_files(query, roots=search_roots)
+    if len(matches)!=1:
+        return False, f"{len(matches)} matches. Choose a specific file in chat."
+    return True, f"Found {matches[0].name}. Select it in chat to open."
 
 
-def _find_and_open_file(query: str, search_roots: Optional[List[Path]] = None) -> Tuple[bool, str]:
-    q = (query or "").lower().strip()
-    if not q:
-        return False, "No file name specified."
-    roots = search_roots or [
-        Path.home() / "Downloads",
-        Path.home() / "Desktop",
-        Path.home() / "Documents",
-        Path.home() / "Pictures",
-        Path.home() / "Music",
-        Path.home() / "Videos",
-    ]
-    best: Optional[Tuple[int, float, Path]] = None
-    for root in roots:
-        if not root.exists():
-            continue
-        try:
-            for item in root.iterdir():
-                candidates = [item]
-                if item.is_dir() and not item.name.startswith("."):
-                    try:
-                        candidates.extend(list(item.iterdir())[:80])
-                    except Exception:
-                        pass
-                for c in candidates:
-                    if not c.is_file():
-                        continue
-                    name_low = c.name.lower()
-                    if q in name_low:
-                        score = 2 if c.stem.lower() == q else (1 if name_low.startswith(q) else 0)
-                        mtime = c.stat().st_mtime
-                        if best is None or (score, mtime) > (best[0], best[1]):
-                            best = (score, mtime, c)
-        except Exception:
-            continue
-    if best is None:
-        return False, f"No file matching '{query}' found in user folders."
-    target_file = best[2]
-    if sys.platform == "win32":
-        os.startfile(str(target_file))
-    return True, f"Opened file: {target_file.name}"
+_timer_lock = threading.Lock()
+_timers = []  # Controls apply to the most recently started outstanding timer.
+
+
+def _arm(entry):
+    def finish():
+        with _timer_lock:
+            if entry["thread"] is not thread:
+                return
+            _timers.remove(entry)
+        if _TIMER_CALLBACK:
+            _TIMER_CALLBACK(entry["message"])
+
+    entry["deadline"] = time.monotonic() + entry["remaining"]
+    thread = threading.Timer(entry["remaining"], finish)
+    entry["thread"] = thread
+    thread.daemon = True
+    thread.start()
+
+
+def control_timer(action):
+    import math
+    with _timer_lock:
+        if not _timers:
+            return "Koi quick timer active nahi hai."
+        entry = _timers[-1]
+        thread = entry["thread"]
+        if action in ("cancel", "stop", "band"):
+            if thread:
+                thread.cancel()
+            entry["thread"] = None
+            _timers.pop()
+            return "Timer cancelled."
+        if action == "pause" and thread:
+            thread.cancel()
+            entry["thread"] = None
+            entry["remaining"] = max(0, entry["deadline"] - time.monotonic())
+        elif action == "resume" and not thread:
+            _arm(entry)
+        running = entry["thread"] is not None
+        seconds = entry["deadline"] - time.monotonic() if running else entry["remaining"]
+        mins, secs = divmod(max(0, math.ceil(seconds)), 60)
+        state = "running" if running else "paused"
+        return f"Timer {state} • {mins} min {secs} sec left"
 
 
 def _start_quick_timer(spec: str) -> Tuple[bool, str]:
@@ -1484,17 +1389,13 @@ def _start_quick_timer(spec: str) -> Tuple[bool, str]:
         return False, "Invalid timer duration."
     label = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ""
 
-    def _on_done():
-        msg = f"Timer complete! ({label})" if label else "Timer complete!"
-        if _TIMER_CALLBACK is not None:
-            try:
-                _TIMER_CALLBACK(msg)
-            except Exception:
-                pass
-
-    t = threading.Timer(secs, _on_done)
-    t.daemon = True
-    t.start()
+    msg = f"Timer complete! ({label})" if label else "Timer complete!"
+    with _timer_lock:
+        if len(_timers) >= 20:
+            return False, "Too many active timers. Cancel a timer first."
+        entry = {"remaining": secs, "message": msg}
+        _arm(entry)
+        _timers.append(entry)
     if secs >= 60 and secs % 60 == 0:
         dur = f"{secs // 60} min"
     else:
@@ -1510,6 +1411,8 @@ def _handle_clipboard(mode: str) -> Tuple[bool, str]:
             return False, "Clipboard unavailable."
         if mode == "clear":
             cb.clear()
+            if cb.text():
+                return False, "Could not clear clipboard."
             return True, "Clipboard cleared"
         txt = (cb.text() or "").strip()
         if not txt:
@@ -1521,7 +1424,13 @@ def _handle_clipboard(mode: str) -> Tuple[bool, str]:
 
 
 def parse_pc_commands(text: str, routines: str = "") -> List[PCAction]:
-    """Layer 1 + Layer 3 parser supporting single commands, learned commands, and multi-command splits."""
+    """Route literal typing first and never replay old AI guesses."""
+    literal = _literal_typing(text)
+    if literal:
+        return [literal]
+    query = _catalog_query(text)
+    if query:
+        return [query]
     if pc_plus.blocked(text):
         return []
     raw = _clean(text)
@@ -1537,10 +1446,6 @@ def parse_pc_commands(text: str, routines: str = "") -> List[PCAction]:
         special = pc_plus.extra(raw)
         if special:
             return [special]
-    # 1. Check Layer 3 learned cache first for exact multi-action phrases
-    learned = lookup_learned_command(raw)
-    if learned:
-        return learned
     # 2. Try splitting compound commands BEFORE unanchored single-command regexes
     #    (skip for explicit dictation/type commands so typed sentences stay intact)
     low = raw.lower().strip()
@@ -1550,12 +1455,16 @@ def parse_pc_commands(text: str, routines: str = "") -> List[PCAction]:
             for seg in re.split(r"\s+(?:aur phir|and then|aur|and|phir|then|also)\s+|,\s*", raw, flags=re.IGNORECASE)
             if seg.strip()
         ]
-        if 2 <= len(parts) <= 8:
+        if len(parts)>3:
+            if not parse_pc_command(parts[0]):
+                return []
+            return [PCAction("limit", "", "Maximum 3 commands. Please split this routine.")]
+        if 2 <= len(parts) <= 3:
             actions: List[PCAction] = []
             all_ok = True
             for part in parts:
                 act = parse_pc_command(part)
-                if act is None:
+                if act is None or act.kind=="type_text":
                     all_ok = False
                     break
                 actions.append(act)
@@ -1569,7 +1478,7 @@ def parse_pc_commands(text: str, routines: str = "") -> List[PCAction]:
 
 
 # ---------------------------------------------------------------------------
-# Layer 3: Self-Learning Offline Command Cache (0 API on repeat phrases)
+# Legacy import/export helpers. No automatic learning or replay.
 # ---------------------------------------------------------------------------
 
 def _normalize_cache_key(text: str) -> str:
@@ -1671,7 +1580,7 @@ def validate_ai_action(raw: dict) -> Optional[PCAction]:
         installed = _find_installed_app(low)
         if installed is not None:
             disp, lnk = installed
-            return PCAction("open_app", lnk, label or f"Open {disp}")
+            return PCAction("open_app", lnk, f"Open {disp} ({lnk})", True)
         if low in SITE_ALIASES:
             disp, url = SITE_ALIASES[low]
             return PCAction("open_url", url, label or f"Open {disp}")

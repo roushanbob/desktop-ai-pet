@@ -4,7 +4,9 @@ from threading import Event, Thread
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QWidget,QFormLayout,QLabel,QComboBox,QSpinBox,QPushButton,
     QHBoxLayout,QVBoxLayout,QScrollArea)
+from src.settings_controls import DropDown, Choice
 from src import audio_quality as aq
+from src.audio_stream import Stream
 
 class AudioPanel(QScrollArea):
     result=Signal(object)
@@ -21,18 +23,15 @@ class AudioPanel(QScrollArea):
         form=QFormLayout()
         col.addLayout(form)
         def combo(label,items,value):
-            box=QComboBox()
+            box=DropDown()
             box.addItems(items)
             box.setCurrentText(value)
             form.addRow(label,box)
             return box
-        def spin(label,low,high,value):
-            box=QSpinBox()
-            box.setRange(low,high)
-            box.setSingleStep(5)
-            box.setSuffix(" %")
-            box.setValue(value)
-            form.addRow(label,box)
+        def preset(label, low, high, value, names):
+            box = Choice(max(low,min(high,value)), names if len(names)>1 else range(low, high+1, 5),
+                         lambda n: names.get(n, f"{n}%"))
+            form.addRow(label, box)
             return box
         self.device=combo("Microphone",["Windows default"],"")
         self.device.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -47,15 +46,21 @@ class AudioPanel(QScrollArea):
                 self.device.addItem("Disconnected • "+s.mic_name,s.mic_name)
             self.device.setCurrentIndex(self.device.findData(s.mic_name))
         self.mode=combo("Room profile",aq.MODES,s.audio_mode)
-        self.sensitivity=spin("Mic sensitivity",50,180,s.mic_sensitivity)
+        self.sensitivity=preset("Mic sensitivity",50,180,s.mic_sensitivity,
+            {75:"Low • 75%",100:"Medium • 100% (recommended)",135:"High • 135%"})
         self.eq=combo("Voice EQ",aq.EQ,s.speaker_eq)
-        self.speed=spin("Speaking speed",80,125,s.voice_speed)
-        self.volume=spin("Pet volume",10,150,s.voice_volume)
+        self.speed=preset("Speaking speed",80,125,s.voice_speed,
+            {85:"Slow • 85%",100:"Normal • 100% (recommended)",115:"Fast • 115%"})
+        self.volume=preset("Pet volume",10,150,s.voice_volume,{100:"Normal • 100% (recommended)"})
         self.floor=s.mic_floor
         self.floor_label=QLabel()
         form.addRow("Noise floor",self.floor_label)
         self.device.currentIndexChanged.connect(self.reset_floor)
         self.update_floor()
+        help_text = QLabel("Choose your input device and room. Lower sensitivity for background noise. EQ changes the tone of replies. Calibrate in silence to measure room noise.")
+        help_text.setWordWrap(True)
+        help_text.setObjectName("HintText")
+        col.addWidget(help_text)
         self.status=QLabel("Use Auto first. Noisy Room filters more. Headphones skips echo subtraction. Low CPU uses energy detection.")
         self.status.setWordWrap(True)
         col.addWidget(self.status)
@@ -132,14 +137,14 @@ class AudioPanel(QScrollArea):
                 raise RuntimeError("Test stopped")
             if key in ("raw","clean"):
                 data=getattr(self,key)
-                with sd.RawOutputStream(**options) as stream:
+                with Stream(sd.RawOutputStream, playback=True, **options) as stream:
                     for i in range(0,len(data),1600):
                         if token.is_set():
                             break
                         stream.write(data[i:i+1600])
             else:
                 frames=[]
-                with sd.RawInputStream(device=aq.microphone(settings),**options) as stream:
+                with Stream(sd.RawInputStream, settings=settings, **options) as stream:
                     for _ in range(40 if key=="floor" else 80):
                         if token.is_set():
                             break

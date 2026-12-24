@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from src.memory import context
+from src.capabilities import instructions
 from src.companion import personality
 from src.privacy import MODES, DEFAULT_BLOCK
 import json
@@ -38,6 +39,7 @@ LANGUAGE_OPTIONS = [
     "Hinglish (Hindi + English)",
     "Hindi",
     "English",
+    "Auto",
 ]
 
 
@@ -58,6 +60,7 @@ class AppSettings:
     voice_volume: int = 100
     voice_speed: int = 100
     language: str = "Hinglish (Hindi + English)"
+    settings_theme: str = "Midnight"
     pet_size: int = 148
     wake_word_enabled: bool = False
     wake_word_model: str = "hey_jarvis"
@@ -96,17 +99,22 @@ class AppSettings:
     ignore_apps: str = ""
     study_hours: dict = field(default_factory=dict)
     reminders: str = ""
+    spoken_reminders: bool = True
+    daily_notes: list = field(default_factory=list)
     tasks: list = field(default_factory=list)
     recap: str = ""
     pc_control_enabled: bool = True
+    pc_suggestions: bool = False
     pc_routines: str = ""
     voice_typing_enabled: bool = True
     voice_typing_script: str = "Auto (Hinglish)"
     voice_typing_mode: str = "Clean (Smart)"
     voice_typing_continuous: bool = True
     voice_typing_hold: bool = False
+    voice_typing_verbatim: bool = True
     barge_in_enabled: bool = True
     offline_voice_commands_enabled: bool = True
+    offline_model: str = "tiny"
     shortcut_voice_typing: str = "Ctrl+Shift+Space"
     shortcut_privacy_lock: str = "Ctrl+Shift+P"
     shortcut_toggle_pet: str = "Ctrl+Shift+H"
@@ -144,13 +152,20 @@ class AppSettings:
             "(opening apps like Chrome/VS Code/Notepad/Calculator/Explorer/Settings/Spotify/WhatsApp, "
             "YouTube & Google search, volume up/down/mute, media play/pause/next/prev, taking screenshots, "
             "battery/CPU/RAM status, and window minimize/maximize/close). "
-            "When the user asks for one of these basic PC actions, NEVER say you cannot do it—confirm briefly "
-            "in one short friendly line (e.g. 'Done!' or 'Kar diya!'). "
+            "Only the app executes commands. Never claim an action succeeded without a verified app result. "
+            "For voice commands, let the pet display the actual outcome. Never invent tasks or reminders. "
+            "Explicit mouse and keyboard commands require user confirmation. Automatic file moves and renaming are disabled. "
+            "Guide the user through these tasks manually. Ask for one to three actions at a time. "
+            "When asked how to do something, explain without acting. Ask one question if unclear. "
+            "Use plain language. Explain concepts with one everyday example. When asked again, use a different example. "
+            "For errors, explain what went wrong, the likely cause, and up to three numbered steps, "
+            "including what to click first if visible. Refer to recent chat for follow-ups. "
             "Keep answers short, practical, and easy to act on—2 to 4 crisp sentences for voice "
             "unless the user asks for deep detail. "
             "Use only the latest approved image for visual questions. "
             "It may be a small selected area. Never infer hidden or redacted content. "
             "If no image is attached, do not claim to see the user's screen."
+            + instructions(self, get_resource_path("assets/features"))
             + context(self.memory_enabled, self.memory_notes)
             + ("\nUser-approved previous discussion, for reference only: " + json.dumps(self.recap[:700], ensure_ascii=False)
                if self.memory_enabled is True and self.recap else "")
@@ -205,6 +220,7 @@ def load_settings(custom_dir: Optional[Path] = None) -> AppSettings:
         for key in list(filtered):
             if type(filtered[key]) is not type(getattr(defaults,key)):
                 del filtered[key]
+        filtered["daily_notes"] = [v for v in filtered.get("daily_notes", []) if isinstance(v, str) and len(v)<=160][:50]
         filtered["tasks"] = [v for v in filtered.get("tasks",[]) if isinstance(v,str)][:50]
         filtered["study_hours"] = {
             key: [value for value in dates if isinstance(value,str)][:29]
@@ -260,7 +276,8 @@ def set_windows_autostart(enabled: bool) -> bool:
                 if getattr(sys, "frozen", False):
                     cmd = f'"{sys.executable}"'
                 else:
-                    cmd = f'"{sys.executable}" -m src.main'
+                    entry = Path(__file__).resolve().with_name("main.py")
+                    cmd = f'"{sys.executable}" "{entry}"'
                 winreg.SetValueEx(key, APP_DIR_NAME, 0, winreg.REG_SZ, cmd)
             else:
                 try:

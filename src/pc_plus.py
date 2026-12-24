@@ -8,14 +8,37 @@ from pathlib import Path
 
 def blocked(text):
     t = text.casefold().replace("’", "'")
+    if re.search(r"(?:^|\s)(?:ना|न|नही|नहीं|मत|क्या|क्यों|कैसे)(?:\s|$)",t) and not t.endswith(("खोल ना","चला ना")):
+        return True
+    if re.search(r"\b(?:na khol|na kar|na chala|na kholo|nako|na karo)\b",t):
+        return True
+    # Do not turn a question, diagnosis or quoted instruction into an action.
+    if re.fullmatch(r"(?:clipboard (?:me|mein) kya hai|what(?:'s| is) in (?:my )?clipboard)[?.!]*", t.strip()):
+        return False
+    if re.search(r"\b(?:matlab|meaning|shortcut|samjha|samjhana|bataiye|batao kaise|kaise|kes[eai]|kya hoga|kya hua tha|kyu|problem|issue|kharab|error|broken|stuck|failed|failing|wrong|working|trouble|help|fix|means|does|did|can you explain|should|ho gaya|ho gayi|ho raha|ho rahi|band hai|off hai|on hai|chalu hai|nhi|nai|nahin|without|stop saying)\b|मत |क्या होगा|कैसे|क्यों|खराब|नहीं|समझाओ",t):
+        return True
+    if re.fullmatch(r"is (?:window|tab)(?: ko)? (?:band|minimize|maximize) (?:karo|kar do)", t.strip()):
+        return False
+    if re.search(r"[?？]|\b(?:kya|what|when|batao|hai|hain|was|is|are|if)\b|क्या",t):
+        if not re.search(r"\b(?:time|date|battery|cpu|ram|clipboard|baja|samay|khula|timer|aankhon|mood)\b",t):
+            return True
     return bool(re.search(
         r"\b(?:mat|nahi+n?|nhi|naheen|mt|dont|don't|never|not|no|without|kaise|kese|kyun|kyu|how|why|explain|samjhao|agar|if|instead|avoid|should|would|could i|can i)\b"
         r"|मत(?:\s|$)|नहीं|नही|कैसे|क्यों|क्या करना|kya (?:hota|kar)|(?<!mein )kya hai|\b(?:what|when) (?:is|does|happens)\b(?!.*\b(?:time|date|battery|cpu|ram)\b)", t))
 
 def normalize(text):
     t = re.sub(r"^(?:(?:hey|bhai|please|plz|zara|yaar|jarvis|mere liye|abhi)[ ,]+)+", "", text.strip(), flags=re.I)
+    t = re.sub(r"\bsaamne\b","samne", t, flags=re.I)
     t = re.sub(r"\s+(?:please|bhai|yaar)$", "", t, flags=re.I)
     t = re.sub(r"\b(?:khol do|khol de|kholna|kholo na|open kar do)\b", "kholo", t, flags=re.I)
+    app = re.fullmatch(r"(?:(?:open|kholo|start) )?((?:google )?chrome|crom|chorme|crome|krom|notpad|notepad|calculater|calculator|vs code|youtube|you tube|yutube)(?: (?:open(?: kar| kr| karo)?|kholo|khol|khol do|chala de|chala do|start karo))?[.!]?", t, re.I)
+    if app and t.rstrip(".!").casefold() != app[1].casefold():
+        name = app[1].lower()
+        return "open " + {"crom":"chrome","crome":"chrome","chorme":"chrome","krom":"chrome",
+                          "notpad":"notepad","calculater":"calculator","you tube":"youtube","yutube":"youtube"}.get(name,name)
+    vol = re.fullmatch(r"(?:awaj|aawaz|awaz|awaaz|awas|volume|sound) (?:thodi |thoda |tori )?(kam|badha|bada|tez)(?: kar| kr| karo| kar do| do| de)?[.!]?", t, re.I)
+    if vol:
+        return "volume down" if vol[1].lower()=="kam" else "volume up"
     return re.sub(r"\b(?:kar do|kr do|krdo|kardo|kr)\b", "karo", t, flags=re.I)
 
 def extra(raw):
@@ -106,7 +129,7 @@ def audio(mode):
         if end.GetMute()!=expected:
             return False,"Mute state did not change"
         return True,"Muted" if expected else "Unmuted"
-    value = int(mode) if mode.isdigit() else round(end.GetMasterVolumeLevelScalar()*100)+(8 if mode=="up" else -8)
+    value = int(mode) if mode.isdigit() else round(end.GetMasterVolumeLevelScalar()*100)+(10 if mode=="up" else -10)
     value = max(0,min(100,value))
     end.SetMasterVolumeLevelScalar(value/100,None)
     actual = round(end.GetMasterVolumeLevelScalar()*100)

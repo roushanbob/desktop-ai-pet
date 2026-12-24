@@ -221,7 +221,8 @@ class PetWindow(QWidget):
         self._activity_mood: str = "normal"  # "normal" | "coding" | "surprised"
         self._is_sleeping: bool = False
         self._is_ghost: bool = False
-        self._pre_ghost_pos: Optional[QPoint] = None
+        self._restore_after_fullscreen = False
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
         # Drag tracking
         self._press_global: Optional[QPoint] = None
@@ -383,6 +384,8 @@ class PetWindow(QWidget):
         QTimer.singleShot(duration_ms, lambda: self.set_activity_mood(prev))
 
     def show_bubble(self, text: str, duration_ms: int = 3200) -> None:
+        if self._is_ghost:
+            return
         clean = (text or "").strip()
         if not clean:
             self._bubble.hide()
@@ -397,25 +400,49 @@ class PetWindow(QWidget):
         else:
             self._bubble_timer.stop()
 
+    def show(self) -> None:
+        if self._is_ghost:
+            self._restore_after_fullscreen = True
+            return
+        super().show()
+
+    def hide(self) -> None:
+        self._restore_after_fullscreen = False
+        self._bubble.hide()
+        super().hide()
+
+    def capture_without_pet(self, capture):
+        """Run synchronous capture on the UI thread without changing manual hide state."""
+        import sys
+        visible = self.isVisible()
+        if visible:
+            # Hide the parent only. Qt retains child visibility, including bubble state.
+            super().hide()
+        try:
+            if sys.platform == "win32":
+                import ctypes
+                try:
+                    result = ctypes.windll.dwmapi.DwmFlush()
+                except (OSError, AttributeError):
+                    result = -1
+                if result != 0:
+                    return False, "Could not prepare a clean screenshot. Try again."
+            return capture()
+        finally:
+            if visible and not self._is_ghost:
+                super().show()
+
     def set_ghost_mode(self, enabled: bool) -> None:
         if enabled == self._is_ghost:
             return
         self._is_ghost = enabled
         if enabled:
-            self._pre_ghost_pos = self.pos()
-            screen = QGuiApplication.screenAt(self.pos()) or QGuiApplication.primaryScreen()
-            if screen is not None:
-                geo = screen.geometry()
-                dock_x = geo.right() - self.width() - 12
-                dock_y = geo.bottom() - self.height() - 12
-                self.move(dock_x, dock_y)
-            self.setWindowOpacity(0.28)
+            self._restore_after_fullscreen = self.isVisible()
             self._bubble.hide()
-        else:
-            self.setWindowOpacity(1.0)
-            if self._pre_ghost_pos is not None:
-                self.move(self._pre_ghost_pos)
-                self._pre_ghost_pos = None
+            super().hide()
+        elif self._restore_after_fullscreen:
+            self._restore_after_fullscreen = False
+            super().show()
 
     def _enter_sleep(self) -> None:
         if self._core_state == "idle":

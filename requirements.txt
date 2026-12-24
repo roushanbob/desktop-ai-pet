@@ -11,9 +11,12 @@ edge-tts>=6.1.12
 psutil>=5.9.8
 pywin32>=306; sys_platform == "win32"
 rapidocr>=3.0.0
-faster-whisper>=1.2.1
+faster-whisper==1.2.1
+tokenizers==0.22.2
 
 pycaw>=20251023; sys_platform == "win32"
 
 scipy>=1.11
 av>=14
+
+packaging>=23

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from difflib import SequenceMatcher
 import logging
+from src.audio_stream import Stream
 import re
 import threading
 import time
@@ -361,11 +362,11 @@ class WakeWordListener(QObject):
                 continue
 
             try:
-                from src.audio_quality import Cleaner,microphone
+                from src.audio_quality import Cleaner
                 settings=self._settings_provider() if self._settings_provider else None
                 cleaner=Cleaner(settings)
-                with sd.RawInputStream(
-                    device=microphone(settings),
+                with Stream(sd.RawInputStream,
+                    settings=settings,
                     samplerate=SAMPLE_RATE,
                     channels=1,
                     dtype="int16",
@@ -475,11 +476,11 @@ class WakeWordListener(QObject):
                 continue
 
             try:
-                from src.audio_quality import Cleaner,microphone
+                from src.audio_quality import Cleaner
                 settings=self._settings_provider() if self._settings_provider else None
                 cleaner=Cleaner(settings)
-                with sd.InputStream(
-                    device=microphone(settings),
+                with Stream(sd.InputStream,
+                    settings=settings,
                     samplerate=SAMPLE_RATE,
                     channels=1,
                     dtype="int16",

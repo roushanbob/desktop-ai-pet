@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from src.audio_stream import Stream
 import math
 import os
 import re
@@ -42,7 +43,6 @@ BLOCK_FRAMES = 800  # 50 ms blocks
 SPEECH_RMS_THRESHOLD = 110.0
 MIN_ADAPTIVE_RMS = 75.0
 MAX_ADAPTIVE_RMS = 520.0
-SILENCE_STOP_SECONDS = 1.5
 MAX_RECORD_SECONDS = 14.0
 WAIT_SPEECH_TIMEOUT = 8.0
 BARGE_IN_RMS = 1550.0
@@ -132,6 +132,8 @@ class FallbackVoiceManager(QObject):
 
     state_changed = Signal(str)  # "idle" | "listening" | "thinking" | "speaking"
     assistant_reply = Signal(str)
+    automation_requested = Signal(str)
+    daily_requested = Signal(str, object)
     local_command_handled = Signal(str, str)  # (transcript, result_message)
     confirm_pc_action_requested = Signal(str, object)  # (transcript, PCAction) -> confirm on Qt main thread
     interrupted = Signal()
@@ -141,6 +143,7 @@ class FallbackVoiceManager(QObject):
     def __init__(self, settings: AppSettings, parent=None):
         super().__init__(parent)
         self._settings = settings
+        self.pending_daily = None
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._active = False
@@ -210,21 +213,16 @@ class FallbackVoiceManager(QObject):
         start_ts = time.monotonic()
         last_speech_ts = start_ts
 
-        from src.audio_quality import Cleaner,microphone
+        from src.audio_quality import Cleaner,end_pause
         cleaner=Cleaner(self._settings)
-        with sd.RawInputStream(
-            device=microphone(self._settings),
+        with Stream(sd.RawInputStream,
+            settings=self._settings,
             samplerate=SAMPLE_RATE,
             channels=1,
             dtype="int16",
             blocksize=BLOCK_FRAMES,
         ) as stream:
-            # Skip initial ~250 ms so the wake chime is not recorded as user speech
-            for _ in range(5):
-                if self._stop_event.is_set():
-                    return None
-                stream.read(BLOCK_FRAMES)
-
+            # Keep pre-roll, including the first syllable after the shortcut.
             start_ts = time.monotonic()
             last_speech_ts = start_ts
 
@@ -238,7 +236,7 @@ class FallbackVoiceManager(QObject):
 
                 if heard_speech:
                     chunks.append(raw)
-                    if (now - last_speech_ts) >= SILENCE_STOP_SECONDS:
+                    if (now - last_speech_ts) >= end_pause(now-start_ts,command=True):
                         break
                     if (now - start_ts) >= MAX_RECORD_SECONDS:
                         break
@@ -316,7 +314,10 @@ class FallbackVoiceManager(QObject):
         voice = _pick_edge_voice(self._settings.language)
         tmp_mp3: Optional[str] = None
         try:
-            fd, tmp_mp3 = tempfile.mkstemp(prefix="pet_tts_", suffix=".mp3")
+            from src.config import get_settings_path
+            cache = get_settings_path().parent / "voice_temp"
+            cache.mkdir(exist_ok=True)
+            fd, tmp_mp3 = tempfile.mkstemp(prefix="pet_tts_", suffix=".mp3", dir=cache)
             os.close(fd)
 
             async def _synth():
@@ -343,7 +344,7 @@ class FallbackVoiceManager(QObject):
         import sounddevice as sd
         import queue
         from contextlib import ExitStack
-        from src.audio_quality import Cleaner,Echo,Speaker,Tempo,decode,microphone
+        from src.audio_quality import Cleaner,Echo,Speaker,Tempo,decode
         tempo,renderer=Tempo(self._settings),Speaker(self._settings)
         data=tempo.push(decode(source))+tempo.push()
         if not data:
@@ -361,11 +362,11 @@ class FallbackVoiceManager(QObject):
             if self._settings.barge_in_enabled:
                 try:
                     cleaner=Cleaner(self._settings,echo)
-                    stack.enter_context(sd.RawInputStream(device=microphone(self._settings),
+                    stack.enter_context(Stream(sd.RawInputStream, settings=self._settings,
                         samplerate=16000,channels=1,dtype="int16",blocksize=800,callback=listen))
                 except Exception as exc:
                     logger.warning("Barge-in unavailable: %s",exc)
-            output=stack.enter_context(sd.RawOutputStream(samplerate=24000,channels=1,
+            output=stack.enter_context(Stream(sd.RawOutputStream, playback=True,samplerate=24000,channels=1,
                 dtype="int16",blocksize=1200))
             hits=0
             for pos in range(0,len(data),2400):
@@ -412,21 +413,42 @@ class FallbackVoiceManager(QObject):
 
     def _try_offline_pc_command(self, pcm_bytes: bytes) -> Optional[tuple[str, str]]:
         """Try local faster-whisper STT + whitelisted PC command router (0 API calls)."""
-        if not (
-            getattr(self._settings, "pc_control_enabled", True)
-            and getattr(self._settings, "offline_voice_commands_enabled", True)
-        ):
+        if not getattr(self._settings, "offline_voice_commands_enabled", True):
             return None
         from src import local_stt, pc_control
 
         if not local_stt.is_available():
             return None
-        transcript = local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE)
+        if self._settings.language=="Hindi":
+            transcript = local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE, language="hi")
+        elif self._settings.language=="English":
+            transcript = local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE, language="en")
+        else:
+            transcript = local_stt.transcribe_pcm16(pcm_bytes, SAMPLE_RATE)
         if not transcript:
             return None
-        logger.info("Offline STT heard: %r", transcript)
+        from src import daily
+        from src import automation, spoken_controls
+        if spoken_controls.parse(transcript,self._settings.pet_name) or automation.parse(transcript):
+            if not self._stop_event.is_set():
+                self.automation_requested.emit(transcript)
+            return transcript, ""
+        command = daily.parse(transcript)
+        pending, self.pending_daily = self.pending_daily, None
+        answer = daily.speech_text(transcript.lower().strip(" .!।"))
+        clarification = pending and pending[0] > time.monotonic() and (
+            (pending[1]=="period" and answer in ("subah","shaam","sham","am","pm"))
+            or (pending[1].startswith("ask_") and daily.smart.answer(
+                pending[1],pending[2],answer,daily.datetime.now()))
+            or (pending[1]=="missing" and answer.startswith("message ")))
+        if command or clarification:
+            if not self._stop_event.is_set():
+                self.daily_requested.emit(transcript, command)
+            return transcript, ""
+        if not self._settings.pc_control_enabled:
+            return None
         actions = pc_control.parse_pc_commands(transcript, getattr(self._settings,"pc_routines",""))
-        if not actions and self._settings.effective_api_key():
+        if not actions and self._settings.pc_suggestions and self._settings.effective_api_key():
             from src import pc_ai_planner
             if pc_ai_planner.looks_like_possible_pc_intent(transcript):
                 plan = pc_ai_planner.plan_pc_actions(transcript, self._settings)
@@ -437,7 +459,7 @@ class FallbackVoiceManager(QObject):
         if len(actions)==1 and actions[0].kind in ("quick_math","time_date","status"):
             return transcript, pc_control.execute_pc_action(actions[0])[1]
         self.confirm_pc_action_requested.emit(transcript, actions)
-        return transcript, "Command received. Check the pet for results."
+        return transcript, ""
 
     def _run_turn(self, bundle: Optional[CaptureBundle], prompt_hint: str) -> None:
         try:
@@ -470,11 +492,13 @@ class FallbackVoiceManager(QObject):
                     offline_res = self._try_offline_pc_command(pcm_bytes)
                     if offline_res is not None:
                         transcript, msg = offline_res
+                        if not msg:  # Qt displays the result after execution.
+                            return
                         self.local_command_handled.emit(transcript, msg)
                         self.assistant_reply.emit(msg)
                         self._speaking = True
                         self.state_changed.emit("speaking")
-                        self.status_message.emit("Done (Offline • 0 API)")
+                        self.status_message.emit("Local result")
                         if not self._try_windows_sapi5(msg):
                             self._speak_text(msg)
                         self._speaking = False
@@ -486,7 +510,7 @@ class FallbackVoiceManager(QObject):
 
                 # 2. Fallback to Gemini API when local router didn't match (or screen vision is active)
                 if not self._settings.effective_api_key():
-                    self.error_occurred.emit("Gemini API key is missing (offline basic commands still work).")
+                    self.status_message.emit("Command unclear. Repeat slowly or type it in chat.")
                     return
 
                 self.status_message.emit("Thinking (Gemini Flash)...")

@@ -378,6 +378,7 @@ class GlobalShiftDragHook(QObject):
         self._lock = threading.Lock()
         self._kb_listener = None
         self._mouse_listener = None
+        self.recording_shortcut = False
         self._builtin_bindings = {}
         self._custom_bindings = []
         self.configure_shortcuts({}, [])
@@ -417,6 +418,7 @@ class GlobalShiftDragHook(QObject):
             return False
 
         modifiers = set()
+        held_shortcuts = {}
         key_enum = getattr(keyboard, "Key", None)
         ctrl = {k for k in (getattr(key_enum, "ctrl", None), getattr(key_enum, "ctrl_l", None), getattr(key_enum, "ctrl_r", None)) if k is not None}
         shift = {k for k in (getattr(key_enum, "shift", None), getattr(key_enum, "shift_l", None), getattr(key_enum, "shift_r", None)) if k is not None}
@@ -454,13 +456,16 @@ class GlobalShiftDragHook(QObject):
             if modifiers & alt:
                 active_mods.add("alt")
 
-            if active_mods:
+            if active_mods and not self.recording_shortcut:
                 kname = _pynput_key_name(key, keyboard)
                 if kname:
                     with self._lock:
                         bmap = dict(self._builtin_bindings)
                         clist = list(self._custom_bindings)
                     active_fs = frozenset(active_mods)
+                    if held_shortcuts.get(kname) == active_fs:
+                        return
+                    held_shortcuts[kname] = active_fs
                     if bmap.get("privacy_lock") == (active_fs, kname) and _can_fire("privacy_lock"):
                         self.emergency.emit()
                     elif bmap.get("voice_typing") == (active_fs, kname):
@@ -481,10 +486,11 @@ class GlobalShiftDragHook(QObject):
             if typing_key is not None and _pynput_key_name(key,keyboard)==typing_key:
                 typing_key = None
                 self.typing_released.emit()
+            held_shortcuts.pop(_pynput_key_name(key, keyboard), None)
             modifiers.discard(key)
             if key in shift:
                 with self._lock:
-                    self._shift_down = False
+                    self._shift_down = bool(modifiers & shift)
 
         def on_click(x, y, button, pressed):
             if pressed:
@@ -531,8 +537,13 @@ class GlobalShiftDragHook(QObject):
         self._mouse_listener = mouse.Listener(on_click=on_click, on_move=on_move)
         self._kb_listener.daemon = True
         self._mouse_listener.daemon = True
-        self._kb_listener.start()
-        self._mouse_listener.start()
+        try:
+            self._kb_listener.start()
+            self._mouse_listener.start()
+        except Exception:
+            self.stop()
+            logger.exception("Global shortcut startup failed")
+            return False
         return True
 
     def stop(self) -> None:
@@ -544,6 +555,8 @@ class GlobalShiftDragHook(QObject):
                     pass
         self._kb_listener = None
         self._mouse_listener = None
+        with self._lock:
+            self._shift_down = self._tracking = False
 
 
 class NeonUnderlineOverlay(QWidget):

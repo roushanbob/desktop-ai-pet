@@ -1,17 +1,11 @@
-"""Layer 2: Smart AI Intent-to-Action Planner for Hybrid PC Control.
-
-Runs ONLY when Layer 1 (offline regex + fuzzy apps + learned cache) returns no match.
-Uses Gemini Flash with strict JSON output constrained to whitelisted PCAction kinds,
-then validates every action through pc_control.validate_ai_action() and caches
-successful mappings into Layer 3 (learned_commands.json) for future 0-API offline runs.
-"""
+"""Optional PC command suggestions. No window context or automatic learning."""
 
 from __future__ import annotations
 
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List, Optional
 
 from src import compat, pc_control
@@ -45,7 +39,7 @@ Given a user request (English, Hinglish, or Hindi), decide whether the user want
 Return ONLY valid JSON matching ONE of these two formats:
 1) Normal chat / question / coding help / general talk (NOT a PC action):
    {"mode": "chat", "actions": [], "reply": ""}
-2) PC control action(s) (1 to 4 safe whitelisted actions):
+2) PC control action(s) (1 to 3 safe whitelisted actions):
    {
      "mode": "actions",
      "reply": "Short friendly Hinglish confirmation (1 sentence)",
@@ -56,7 +50,6 @@ Return ONLY valid JSON matching ONE of these two formats:
 
 ALLOWED action kinds & target formats (NEVER invent other kinds or shell commands):
 - "open_app": app name or alias (e.g. "chrome", "notepad", "vscode", "spotify", "whatsapp", "telegram", "discord", "calculator", "settings", "explorer")
-- "close_app": app name (e.g. "chrome", "notepad", "spotify") — always asks confirmation
 - "open_url": full https:// URL (e.g. "https://www.youtube.com", "https://mail.google.com")
 - "open_folder": one of "Downloads", "Desktop", "Documents", "Pictures", "Music", "Videos"
 - "play_youtube": video/music search query to auto-play on YouTube
@@ -68,19 +61,13 @@ ALLOWED action kinds & target formats (NEVER invent other kinds or shell command
 - "brightness": "up" | "down" | "5".."100" (percentage string)
 - "wifi": "on" | "off" | "settings"
 - "bluetooth": "on" | "off" | "settings"
-- "window": "minimize" | "maximize" | "close" (or "minimize|<app>", "maximize|<app>", "close|<app>" to target a specific open window)
 - "focus_app": open app name to bring to front (e.g. "whatsapp", "chrome", "vscode")
 - "list_windows": "" (list currently open apps/windows)
-- "hotkey": "new_tab" | "close_tab" | "reopen_tab" | "next_tab" | "prev_tab" | "switch_window" | "show_desktop" | "refresh" | "copy" | "paste" | "save" | "undo" | "select_all" | "task_view"
 - "timer": "<seconds>" or "<seconds>|<label>" (e.g. "300|chai")
 - "find_file": filename keyword to find and open from user folders (e.g. "resume")
-- "clipboard": "read" | "clear"
 - "screenshot": ""
 - "status": ""
 - "time_date": "time" | "date"
-- "type_text": exact text to type at cursor
-- "lock": ""
-- "power": "shutdown" | "restart" | "sleep" | "cancel"
 
 Rules:
 - If the user asks a knowledge question ("what is...", "explain...", "how to...", "write code..."), ALWAYS return {"mode": "chat", "actions": [], "reply": ""}.
@@ -149,7 +136,7 @@ def parse_ai_plan_json(raw_text: str) -> AIPlanResult:
             if act is not None:
                 validated.append(act)
 
-    if not validated:
+    if not validated or len(validated)>3:
         return AIPlanResult(mode="chat")
 
     reply = str(data.get("reply") or "").strip()[:240]
@@ -159,7 +146,7 @@ def parse_ai_plan_json(raw_text: str) -> AIPlanResult:
 def plan_pc_actions(
     user_text: str,
     settings: AppSettings,
-    save_to_cache: bool = True,
+    save_to_cache: bool = False,
     custom_cache_dir=None,
 ) -> AIPlanResult:
     """Layer 2: Ask Gemini Flash to map an unrecognized PC request to safe whitelisted actions."""
@@ -178,8 +165,7 @@ def plan_pc_actions(
         )
         with compat.client_for(api_key, timeout=10000) as client:
             def _request(model_name: str) -> str:
-                live_ctx = pc_control.get_live_pc_context()
-                prompt_body = f"Live PC state: {live_ctx}\nUser request: {user_text.strip()}" if live_ctx else f"User request: {user_text.strip()}"
+                prompt_body = f"User request: {user_text.strip()}"
                 resp = client.models.generate_content(
                     model=model_name,
                     contents=[prompt_body],
@@ -190,9 +176,11 @@ def plan_pc_actions(
             raw = compat.run_text(settings, _request)
 
         result = parse_ai_plan_json(raw)
-        if result.mode == "actions" and result.actions and save_to_cache:
-            # Layer 3: Teach the offline cache so next time this phrase runs with 0 API calls
-            pc_control.save_learned_command(user_text, result.actions, custom_dir=custom_cache_dir)
+        # Old callers may pass cache arguments. Never learn a proposed action.
+        if result.mode=="actions":
+            if any(a.kind in ("type_text","clipboard","hotkey","power","lock","close_app","window") for a in result.actions):
+                return AIPlanResult(mode="chat")
+            result.actions = [replace(a, needs_confirm=True, label=f"AI suggestion • {a.kind} {a.target}") for a in result.actions]
         return result
     except Exception as exc:
         logger.warning("AI PC planner skipped/failed: %s", exc)

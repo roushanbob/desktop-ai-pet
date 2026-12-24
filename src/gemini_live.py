@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+from src.audio_stream import Stream
 import queue
 import threading
 import time
@@ -459,10 +460,9 @@ class GeminiLiveManager(QObject):
             self.error_occurred.emit(f"Missing dependency for Live voice: {exc.name}")
             return
 
-        from src.audio_quality import Cleaner, Echo, Speaker, Tempo, microphone
+        from src.audio_quality import Cleaner, Echo, Speaker, Tempo
         echo=Echo()
         cleaner=Cleaner(self._settings,echo)
-        device=microphone(self._settings)
         client = compat.client_for(self._settings.effective_api_key())
 
         handle = self._get_valid_resumption_handle()
@@ -501,7 +501,7 @@ class GeminiLiveManager(QObject):
 
             def _speaker_worker():
                 try:
-                    with sd.RawOutputStream(
+                    with Stream(sd.RawOutputStream, playback=True,
                         samplerate=SPK_SAMPLE_RATE,
                         channels=1,
                         dtype="int16",
@@ -553,8 +553,8 @@ class GeminiLiveManager(QObject):
                     except RuntimeError:
                         pass
 
-            mic_stream = sd.RawInputStream(
-                device=device,
+            mic_stream = Stream(sd.RawInputStream,
+                settings=self._settings,
                 samplerate=MIC_SAMPLE_RATE,
                 channels=1,
                 dtype="int16",
@@ -569,7 +569,18 @@ class GeminiLiveManager(QObject):
                     if speaker_stop.is_set():
                         raise RuntimeError("Audio device failed")
                     await media_idle_event.wait()
-                    chunk = await mic_async_queue.get()
+                    try:
+                        chunk = await asyncio.wait_for(mic_async_queue.get(), timeout=2.5)
+                    except asyncio.TimeoutError:
+                        if not self._stop_event.is_set() and media_idle_event.is_set():
+                            recovery = asyncio.create_task(asyncio.to_thread(mic_stream.recover))
+                            try:
+                                await asyncio.shield(recovery)
+                            except asyncio.CancelledError:
+                                await recovery
+                                raise
+                            lead.clear()
+                        continue
                     if not media_idle_event.is_set():
                         continue
                     enhanced=cleaner.process(chunk)

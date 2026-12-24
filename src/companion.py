@@ -177,16 +177,17 @@ def reminder(line):
 
 
 def due(s, now):
-    for line in s.reminders.splitlines():
-        if not line.strip():
-            continue
-        try:
-            stamp, text = reminder(line)
-        except ValueError:
-            continue
-        if stamp <= now:
-            s.reminders = "\n".join(x for x in s.reminders.splitlines() if x != line)
-            return text
+    from src.smart_reminders import entries, following
+    for line,stamp,repeat,msg in sorted(entries(s.reminders),key=lambda e:e[1]):
+        if stamp>now:
+            break
+        rows=s.reminders.splitlines()
+        rows.remove(line)
+        upcoming=following(stamp,repeat,now)
+        if upcoming:
+            rows.append(f"{upcoming:%Y-%m-%d %H:%M} [{repeat}] {msg}")
+        s.reminders="\n".join(rows)
+        return msg
     return ""
 
 

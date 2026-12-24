@@ -3,7 +3,7 @@
 ; Installs per-user (no Admin UAC required) and launches the First-Time Setup Wizard automatically after install.
 
 #define MyAppName "DesktopPetAI"
-#define MyAppVersion "2.4.1"
+#define MyAppVersion "3.1.1"
 #define MyAppPublisher "DesktopPetAI"
 #define MyAppExeName "DesktopPetAI.exe"
 
@@ -42,3 +42,32 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName} and open First-Time Setup"; Flags: nowait postinstall skipifsilent
+
+[Messages]
+ConfirmUninstall=Remove %1 and permanently delete this Windows user's shared DesktopPetAI data, including the saved API key, notes, reminders, imported skins and downloaded models? Quit the pet first.
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+  Explanation: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    repeat
+      ResultCode := -1;
+      if Exec(ExpandConstant('{app}\DesktopPetAI.exe'), '--uninstall-cleanup',
+              ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      begin
+        if ResultCode = 0 then
+          Exit;
+      end;
+      if ResultCode = 2 then
+        Explanation := 'Quit DesktopPetAI from the system tray, then retry.'
+      else
+        Explanation := 'Could not clear all DesktopPetAI data. Close open files or repair the installation before retrying.';
+      if SuppressibleMsgBox(Explanation, mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+        Abort;
+    until False;
+  end;
+end;

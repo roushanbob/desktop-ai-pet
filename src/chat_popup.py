@@ -386,6 +386,18 @@ class ChatPopup(QWidget):
             )
             qa_grid.addWidget(btn, idx // 2, idx % 2)
         body.addLayout(qa_grid)
+        daily_row = QHBoxLayout()
+        daily_row.setSpacing(5)
+        for label, prompt in (("Today", "/today"), ("Notes", "/notes"), ("Timer", "/timer"),
+                              ("Simplify", "Explain the last answer in simpler words."),
+                              ("Example", "Give a different everyday example for the last answer.")):
+            button = QPushButton(label, card)
+            button.setObjectName("QuickBtn")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setToolTip(prompt)
+            button.clicked.connect(lambda checked=False, p=prompt: self._daily_action(p))
+            daily_row.addWidget(button)
+        body.addLayout(daily_row)
 
         # Native ScrollArea for true rounded chat bubbles
         self._scroll = QScrollArea(card)
@@ -438,7 +450,7 @@ class ChatPopup(QWidget):
         comp_row.setSpacing(6)
 
         self._input = QLineEdit(composer)
-        self._input.setPlaceholderText("Ask anything or type /buddy")
+        self._input.setPlaceholderText("Ask, add task, or type /buddy")
         self._input.returnPressed.connect(self._on_send_clicked)
         comp_row.addWidget(self._input, stretch=1)
 
@@ -483,6 +495,8 @@ class ChatPopup(QWidget):
         self._voice_btn.style().polish(self._voice_btn)
 
     def set_busy(self, busy: bool) -> None:
+        for button in self.findChildren(QPushButton, "QuickBtn"):
+            button.setEnabled(not busy)
         self._send_btn.setEnabled(not busy)
         self._input.setEnabled(not busy)
         if busy:
@@ -567,6 +581,12 @@ class ChatPopup(QWidget):
                 self._scroll.verticalScrollBar().maximum()
             ),
         )
+
+    def _daily_action(self, prompt):
+        self._screen_btn.setChecked(False)
+        if not prompt.startswith("/"):
+            self.append_user_message(prompt)
+        self.send_text_requested.emit(prompt, False)
 
     def _trigger_quick_action(self, label: str, prompt: str) -> None:
         self._screen_btn.setChecked(False)

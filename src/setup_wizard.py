@@ -284,9 +284,11 @@ class SetupWizardDialog(QDialog):
         self._wake_cb.setChecked(s.wake_word_enabled)
         c2.addWidget(self._wake_cb)
 
-        c2.addWidget(QLabel("Wake Phrase (e.g. hey bob, hey jarvis, hey chotu)"))
-        self._wake_phrase = QLineEdit(s.wake_word_model or "hey bob")
-        self._wake_phrase.setPlaceholderText("hey bob")
+        from src.wake_word import discover_available_wake_models
+        c2.addWidget(QLabel("Offline wake word"))
+        self._wake_phrase = QComboBox()
+        self._wake_phrase.addItems(list(dict.fromkeys([*discover_available_wake_models(), "hey bob", "hey chotu", s.wake_word_model])))
+        self._wake_phrase.setCurrentText(s.wake_word_model)
         c2.addWidget(self._wake_phrase)
 
         note = QLabel("Tip: You can change any of these anytime in Settings.")
@@ -402,7 +404,7 @@ class SetupWizardDialog(QDialog):
             api_key=self._api_key.text().strip(),
             voice_name=self._voice.currentText(),
             wake_word_enabled=self._wake_cb.isChecked(),
-            wake_word_model=self._wake_phrase.text().strip() or "hey bob",
+            wake_word_model=self._wake_phrase.currentText().strip() or "hey bob",
             pc_control_enabled=self._pc_cb.isChecked(),
             voice_typing_enabled=self._vt_cb.isChecked(),
             voice_typing_script=self._vt_script.currentText(),

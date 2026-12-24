@@ -203,7 +203,7 @@ class GhostModeMonitor(QObject):
     fullscreen_changed = Signal(bool)
     activity_mood_changed = Signal(str)
 
-    def __init__(self, ignore_hwnd_provider=None, interval_ms: int = 1200, parent=None):
+    def __init__(self, ignore_hwnd_provider=None, interval_ms: int = 300, parent=None):
         super().__init__(parent)
         self._ignore_hwnd_provider = ignore_hwnd_provider
         self._last_fullscreen: bool = False
