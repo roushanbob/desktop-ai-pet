@@ -138,6 +138,7 @@ def test_pet_multiline_bubble_and_action_animations():
     from src.pet_window import PetWindow
     pet = PetWindow()
     try:
+        pet.show()
         assert pet._bubble.wordWrap() is True
         assert pet._bubble.maximumWidth() <= 250
         long_msg = "Reminder: Join the product standup meeting and review the Q4 launch checklist with the engineering team"
