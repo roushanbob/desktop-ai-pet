@@ -35,6 +35,7 @@ class _SmoothSpriteCanvas(QWidget):
         self.rank = 0
         self.celebrate = False
         self.anim_state = "idle"
+        self.action_fx: str = ""  # "reminder" | "control" | "highlight" | "memory" | "locked" | "error" | "happy"
         self.hovered = False
         self._phase = 0.0
         self._movie: Optional[QMovie] = None
@@ -85,40 +86,129 @@ class _SmoothSpriteCanvas(QWidget):
             self._movie.start()
 
     def _draw_state_fx(self, painter: QPainter, w: float, h: float) -> None:
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QFont, QPen
+
         cx, cy = w * 0.5, h * 0.5
         base_r = min(w, h) * 0.44
+        fx = self.action_fx
         painter.save()
-        if self.anim_state == "listening":
+
+        # Priority action FX (reminder, control, highlight, memory, locked, error, happy)
+        if fx == "reminder":
+            # Golden pulsing alert halo rings
+            for k in range(2):
+                prog = (self._phase * 0.45 + k * 0.5) % 1.0
+                r = base_r * (0.76 + 0.36 * prog)
+                alpha = int((1.0 - prog) * 195)
+                painter.setPen(QPen(QColor(251, 191, 36, alpha), 2.8))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QPoint(int(cx), int(cy)), int(r), int(r))
+        elif fx == "control":
+            # Futuristic rotating cyan tech-ring + electric sparks
+            rect = QRectF(cx - base_r, cy - base_r, base_r * 2, base_r * 2)
+            pen = QPen(QColor(34, 211, 238, 215), 2.4)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            rot = self._phase * 65.0
+            for seg in range(4):
+                painter.drawArc(rect, int((rot + seg * 90) * 16), 46 * 16)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for i in range(6):
+                ang = self._phase * 1.9 + i * (math.pi / 3.0)
+                sr = base_r * (0.85 + 0.20 * math.sin(self._phase * 2.5 + i))
+                painter.setBrush(QColor(103, 232, 249, 210))
+                painter.drawEllipse(QPoint(int(cx + math.cos(ang) * sr), int(cy + math.sin(ang) * sr)), 3, 3)
+        elif fx == "highlight":
+            # Vertical neon cyan holographic scanner beam
+            scan_p = 0.5 + 0.5 * math.sin(self._phase * 2.1)
+            sy = h * (0.14 + 0.72 * scan_p)
+            painter.setPen(QPen(QColor(56, 189, 248, 220), 2.8))
+            painter.drawLine(int(w * 0.08), int(sy), int(w * 0.92), int(sy))
+            painter.setPen(QPen(QColor(165, 243, 252, 95), 7.0))
+            painter.drawLine(int(w * 0.12), int(sy), int(w * 0.88), int(sy))
+        elif fx == "memory":
+            # Floating violet sparkles
+            font = QFont("Segoe UI", 11, QFont.Weight.Bold)
+            painter.setFont(font)
+            for i in range(4):
+                prog = (self._phase * 0.28 + i * 0.25) % 1.0
+                sx = w * (0.20 + i * 0.20) + math.sin(self._phase + i) * 5.0
+                sy = h * (0.82 - 0.72 * prog)
+                painter.setPen(QColor(192, 132, 252, int((1.0 - prog) * 235)))
+                painter.drawText(int(sx), int(sy), "✦")
+        elif fx in ("locked", "error"):
+            # Amber/red shield ring
+            col = QColor(248, 113, 113, 185) if fx == "error" else QColor(251, 146, 60, 185)
+            painter.setPen(QPen(col, 2.6))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPoint(int(cx), int(cy)), int(base_r * 0.96), int(base_r * 0.96))
+        elif fx == "happy":
+            # Joyful multi-color star burst
+            font = QFont("Segoe UI", 10, QFont.Weight.Bold)
+            painter.setFont(font)
+            colors = (QColor(56, 189, 248), QColor(167, 139, 250), QColor(52, 211, 153), QColor(251, 191, 36))
+            for i in range(4):
+                prog = (self._phase * 0.35 + i * 0.25) % 1.0
+                ang = i * (math.pi / 2.0) + self._phase * 0.6
+                r = base_r * (0.55 + 0.52 * prog)
+                c = QColor(colors[i])
+                c.setAlpha(int((1.0 - prog) * 240))
+                painter.setPen(c)
+                painter.drawText(int(cx + math.cos(ang) * r), int(cy + math.sin(ang) * r), "★")
+        elif self.anim_state == "listening":
             # Smooth expanding indigo sonar rings
             for k in range(2):
                 prog = ((self._phase * 0.35 + k * 0.5) % 1.0)
                 r = base_r * (0.78 + 0.34 * prog)
-                alpha = int((1.0 - prog) * 145)
-                pen = painter.pen()
-                pen.setWidthF(2.2)
-                pen.setColor(QColor(99, 102, 241, alpha))
-                painter.setPen(pen)
+                alpha = int((1.0 - prog) * 155)
+                painter.setPen(QPen(QColor(99, 102, 241, alpha), 2.3))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(QPoint(int(cx), int(cy)), int(r), int(r))
         elif self.anim_state == "speaking":
-            # Gentle pulsing voice-aura ring
+            # Pulsing emerald voice-aura + side soundwave arcs
             pulse = 0.5 + 0.5 * math.sin(self._phase * 2.2)
             r = base_r * (0.86 + 0.14 * pulse)
-            pen = painter.pen()
-            pen.setWidthF(2.4 + pulse * 1.4)
-            pen.setColor(QColor(52, 211, 153, int(90 + 90 * pulse)))
-            painter.setPen(pen)
+            painter.setPen(QPen(QColor(52, 211, 153, int(95 + 95 * pulse)), 2.4 + pulse * 1.3))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPoint(int(cx), int(cy)), int(r), int(r))
+            arc_r = base_r * (1.02 + 0.08 * pulse)
+            arc_rect = QRectF(cx - arc_r, cy - arc_r, arc_r * 2, arc_r * 2)
+            painter.setPen(QPen(QColor(110, 231, 183, int(130 * pulse + 50)), 2.0))
+            painter.drawArc(arc_rect, -32 * 16, 64 * 16)
+            painter.drawArc(arc_rect, 148 * 16, 64 * 16)
         elif self.anim_state == "thinking":
-            # Three sleek orbiting dots
+            # Three sleek orbiting indigo/cyan dots
             painter.setPen(Qt.PenStyle.NoPen)
             for i in range(3):
-                ang = self._phase * 1.15 + i * (2.0 * math.pi / 3.0)
+                ang = self._phase * 1.25 + i * (2.0 * math.pi / 3.0)
                 dx = cx + math.cos(ang) * (base_r * 0.98)
                 dy = cy + math.sin(ang) * (base_r * 0.98)
-                painter.setBrush(QColor(165, 180, 252, 220))
+                painter.setBrush(QColor(165, 180, 252, 225) if i % 2 == 0 else QColor(56, 189, 248, 225))
                 painter.drawEllipse(QPoint(int(dx), int(dy)), 4, 4)
+        elif self.anim_state == "sleep":
+            # Floating animated Z z z letters
+            for i, ch in enumerate(("z", "Z", "z")):
+                prog = (self._phase * 0.18 + i * 0.33) % 1.0
+                zx = w * 0.66 + i * 7.0 + math.sin(self._phase + i) * 4.0
+                zy = h * (0.42 - 0.34 * prog)
+                font = QFont("Segoe UI", 8 + i * 2, QFont.Weight.Bold)
+                painter.setFont(font)
+                painter.setPen(QColor(148, 163, 184, int((1.0 - prog) * 220)))
+                painter.drawText(int(zx), int(zy), ch)
+        elif self.anim_state == "dragging":
+            # Soft cyan lift halo
+            painter.setPen(QPen(QColor(56, 189, 248, 120), 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPoint(int(cx), int(cy)), int(base_r * 0.94), int(base_r * 0.94))
+        else:
+            # Idle subtle ambient sparkle
+            twinkle = 0.5 + 0.5 * math.sin(self._phase * 1.1)
+            if twinkle > 0.65:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(125, 211, 252, int((twinkle - 0.65) * 340)))
+                painter.drawEllipse(QPoint(int(w * 0.82), int(h * 0.22)), 3, 3)
         painter.restore()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -129,11 +219,25 @@ class _SmoothSpriteCanvas(QWidget):
         w, h = float(self.width()), float(self.height())
         self._draw_state_fx(painter, w, h)
 
-        # Smooth idle float + subtle breathing + hover lift (pet colors untouched)
-        if self.anim_state == "dragging":
+        # Expressive motion choreography per state & action FX
+        dx_shake = 0.0
+        if self.action_fx == "reminder":
+            bob_y = -abs(math.sin(self._phase * 2.4)) * 7.5
+            scale = 1.0 + 0.04 * abs(math.sin(self._phase * 2.4))
+            tilt = math.sin(self._phase * 2.0) * 4.5
+        elif self.action_fx in ("error", "locked"):
+            bob_y = 0.0
+            dx_shake = math.sin(self._phase * 6.0) * 3.5
+            scale = 0.98
+            tilt = math.sin(self._phase * 5.0) * 2.5
+        elif self.action_fx == "happy":
+            bob_y = -abs(math.sin(self._phase * 2.2)) * 6.5
+            scale = 1.02 + 0.03 * abs(math.sin(self._phase * 2.2))
+            tilt = math.sin(self._phase * 1.5) * 3.5
+        elif self.anim_state == "dragging":
             bob_y = 0.0
             scale = 1.04
-            tilt = math.sin(self._phase * 1.4) * 3.0
+            tilt = math.sin(self._phase * 1.4) * 3.5
         elif self.anim_state == "sleep":
             bob_y = math.sin(self._phase) * 2.0
             scale = 0.96 + 0.015 * math.sin(self._phase)
@@ -142,13 +246,17 @@ class _SmoothSpriteCanvas(QWidget):
             bob_y = -abs(math.sin(self._phase * 1.8)) * 5.0
             scale = 0.99 + 0.03 * abs(math.sin(self._phase * 1.8))
             tilt = math.sin(self._phase * 0.9) * 1.8
+        elif self.anim_state == "thinking":
+            bob_y = math.sin(self._phase * 1.2) * 3.2
+            scale = 0.99 + 0.015 * math.sin(self._phase)
+            tilt = math.sin(self._phase * 0.85) * 3.0
         else:
             bob_y = math.sin(self._phase) * 3.6 - (3.5 if self.hovered else 0.0)
             scale = (0.985 + 0.018 * math.sin(self._phase * 0.95)) * (1.04 if self.hovered else 1.0)
             tilt = math.sin(self._phase * 0.6) * (2.2 if self.hovered else 0.8)
 
         painter.save()
-        painter.translate(w * 0.5, h * 0.5 + bob_y)
+        painter.translate(w * 0.5 + dx_shake, h * 0.5 + bob_y)
         painter.rotate(tilt)
         painter.scale(scale, scale)
         painter.translate(-w * 0.5, -h * 0.5)
@@ -231,22 +339,26 @@ class PetWindow(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 4, 6, 4)
-        layout.setSpacing(2)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setSpacing(6)
+        layout.setAlignment(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
 
         self._bubble = QLabel("", self)
+        self._bubble.setWordWrap(True)
+        self._bubble.setMaximumWidth(236)
+        self._bubble.setMinimumWidth(84)
         self._bubble.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._bubble.setStyleSheet(
             """
             QLabel {
-                background-color: rgba(11, 17, 32, 235);
-                color: #F1F5F9;
-                border: 1px solid rgba(56, 189, 248, 170);
-                border-radius: 10px;
-                padding: 4px 11px;
-                font-family: 'Segoe UI Variable', 'Segoe UI', sans-serif;
-                font-size: 11px;
-                font-weight: 600;
+                background-color: rgba(14, 16, 24, 242);
+                color: #F3F4F6;
+                border: 1px solid rgba(99, 102, 241, 195);
+                border-radius: 12px;
+                padding: 7px 12px;
+                font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
+                font-size: 11.5px;
+                font-weight: 500;
             }
             """
         )
@@ -283,6 +395,10 @@ class PetWindow(QWidget):
         self._bubble_timer = QTimer(self)
         self._bubble_timer.setSingleShot(True)
         self._bubble_timer.timeout.connect(self._bubble.hide)
+
+        self._action_fx_timer = QTimer(self)
+        self._action_fx_timer.setSingleShot(True)
+        self._action_fx_timer.timeout.connect(self._clear_action_fx)
 
         self._sleep_timer = QTimer(self)
         self._sleep_timer.setSingleShot(True)
@@ -343,7 +459,7 @@ class PetWindow(QWidget):
     def set_pet_size(self, pet_size: int) -> None:
         self._pet_size = max(88, min(260, int(pet_size)))
         self._sprite_canvas.setFixedSize(self._pet_size, self._pet_size)
-        self.setFixedSize(self._pet_size + 42, self._pet_size + 44)
+        self.setFixedSize(max(256, self._pet_size + 72), self._pet_size + 116)
         self._apply_effective_sprite()
         self.update()
 
@@ -383,20 +499,36 @@ class PetWindow(QWidget):
         self._apply_effective_sprite()
         QTimer.singleShot(duration_ms, lambda: self.set_activity_mood(prev))
 
-    def show_bubble(self, text: str, duration_ms: int = 3200) -> None:
+    def play_action_fx(self, fx: str, duration_ms: int = 2400) -> None:
+        """Trigger a distinct temporary animation overlay for reminders, controls, highlight, memory, lock, or happy."""
+        valid = ("reminder", "control", "highlight", "memory", "locked", "error", "happy")
+        if fx not in valid:
+            return
+        self._sprite_canvas.action_fx = fx
+        self._sprite_canvas.update()
+        if duration_ms > 0:
+            self._action_fx_timer.start(duration_ms)
+
+    def _clear_action_fx(self) -> None:
+        self._sprite_canvas.action_fx = ""
+        self._sprite_canvas.update()
+
+    def show_bubble(self, text: str, duration_ms: int = 4200) -> None:
         if self._is_ghost:
             return
-        clean = (text or "").strip()
+        clean = " ".join((text or "").split())
         if not clean:
             self._bubble.hide()
             return
-        if len(clean) > 36:
-            clean = clean[:33] + "..."
+        if len(clean) > 160:
+            clean = clean[:157] + "..."
         self._bubble.setText(clean)
         self._bubble.adjustSize()
         self._bubble.show()
         if duration_ms > 0:
-            self._bubble_timer.start(duration_ms)
+            # Give longer multi-line bubbles slightly more reading time
+            read_ms = max(duration_ms, min(7000, 2600 + len(clean) * 32))
+            self._bubble_timer.start(read_ms)
         else:
             self._bubble_timer.stop()
 

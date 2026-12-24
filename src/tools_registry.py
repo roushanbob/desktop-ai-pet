@@ -264,32 +264,42 @@ class ToolExecutor:
         """Dispatch a tool call by name and return a JSON-serializable dict."""
         params = args if isinstance(args, dict) else {}
         try:
+            res: Dict[str, Any]
             if name == "get_current_time":
-                return self._tool_get_current_time(now=now)
-            if name == "set_reminder":
-                return self._tool_set_reminder(params, now=now)
-            if name == "list_reminders":
-                return self._tool_list_reminders(params)
-            if name == "cancel_reminder":
-                return self._tool_cancel_reminder(params)
-            if name == "save_user_fact":
-                return self._tool_save_user_fact(params)
-            if name in ("control_volume", "control_brightness", "control_wifi", "control_bluetooth", "play_youtube"):
+                res = self._tool_get_current_time(now=now)
+            elif name == "set_reminder":
+                res = self._tool_set_reminder(params, now=now)
+            elif name == "list_reminders":
+                res = self._tool_list_reminders(params)
+            elif name == "cancel_reminder":
+                res = self._tool_cancel_reminder(params)
+            elif name == "save_user_fact":
+                res = self._tool_save_user_fact(params)
+            elif name in ("control_volume", "control_brightness", "control_wifi", "control_bluetooth", "play_youtube"):
                 blocked = self._quick_controls_guard()
                 if blocked is not None:
-                    return blocked
-                ctrl = self._get_controls()
-                if name == "control_volume":
-                    return ctrl.control_volume(action=str(params.get("action") or "get"), level=params.get("level"))
-                if name == "control_brightness":
-                    return ctrl.control_brightness(action=str(params.get("action") or "get"), level=params.get("level"))
-                if name == "control_wifi":
-                    return ctrl.control_wifi(state=str(params.get("state") or "status"))
-                if name == "control_bluetooth":
-                    return ctrl.control_bluetooth(state=str(params.get("state") or "status"))
-                if name == "play_youtube":
-                    return ctrl.play_youtube(query=str(params.get("query") or ""))
-            return {"ok": False, "error": f"Unknown tool: {name}"}
+                    res = blocked
+                else:
+                    ctrl = self._get_controls()
+                    if name == "control_volume":
+                        res = ctrl.control_volume(action=str(params.get("action") or "get"), level=params.get("level"))
+                    elif name == "control_brightness":
+                        res = ctrl.control_brightness(action=str(params.get("action") or "get"), level=params.get("level"))
+                    elif name == "control_wifi":
+                        res = ctrl.control_wifi(state=str(params.get("state") or "status"))
+                    elif name == "control_bluetooth":
+                        res = ctrl.control_bluetooth(state=str(params.get("state") or "status"))
+                    else:
+                        res = ctrl.play_youtube(query=str(params.get("query") or ""))
+            else:
+                res = {"ok": False, "error": f"Unknown tool: {name}"}
+            cb = getattr(self, "on_executed", None)
+            if callable(cb):
+                try:
+                    cb(name, res)
+                except Exception:
+                    pass
+            return res
         except Exception as exc:
             logger.warning("Tool '%s' failed: %s", name, exc)
             return {"ok": False, "error": str(exc)}

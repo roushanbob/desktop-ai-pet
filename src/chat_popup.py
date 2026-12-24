@@ -29,9 +29,9 @@ from src.config import get_resource_path
 
 QUICK_ACTIONS = [
     ("✦ Explain Screen", "Explain what is currently on my screen clearly and concisely."),
-    ("अ Hindi mein samjhao", "Screen par jo dikh raha hai usko simple Hindi / Hinglish mein samjhao."),
-    ("→ Next Step batao", "Look at my screen and tell me the exact next step I should take."),
-    ("⚡ Fix This Error", "Identify any error or problem visible on my screen and explain how to fix it step by step."),
+    ("✦ Summarize", "Summarize the key points visible on my screen in clear bullet points."),
+    ("→ Next Step", "Look at my screen and tell me the exact next step I should take."),
+    ("⚡ Fix Error", "Identify any error or problem visible on my screen and explain how to fix it step by step."),
 ]
 
 
@@ -136,6 +136,7 @@ class ChatPopup(QWidget):
     voice_toggle_requested = Signal()
     settings_requested = Signal()
     clear_history_requested = Signal()
+    highlight_requested = Signal()
 
     def __init__(self, pet_name: str = "Chotu", include_screen_default: bool = False, parent=None):
         super().__init__(parent)
@@ -399,12 +400,12 @@ class ChatPopup(QWidget):
         self._msg_layout.addStretch(1)
 
         self._empty_hint = QLabel(
-            "Ask in Hindi, Hinglish, or English — or Shift + drag to underline anything on screen.",
+            "Ask anything, set a reminder, or control Wi-Fi, Volume & YouTube.\nClick Voice above or click the pet to talk hands-free.",
             self._msg_container,
         )
         self._empty_hint.setWordWrap(True)
         self._empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty_hint.setStyleSheet("color: #6E7485; font-size: 11.5px; padding: 28px 16px;")
+        self._empty_hint.setStyleSheet("color: #7D8597; font-size: 11.5px; padding: 28px 16px; line-height: 1.5;")
         self._msg_layout.insertWidget(0, self._empty_hint)
 
         self._scroll.setWidget(self._msg_container)
@@ -413,6 +414,7 @@ class ChatPopup(QWidget):
         # Controls Row
         ctrl_row = QHBoxLayout()
         ctrl_row.setContentsMargins(2, 0, 2, 0)
+        ctrl_row.setSpacing(6)
         self._screen_btn = QPushButton("Screen Vision", card)
         self._screen_btn.setObjectName("ScreenPill")
         self._screen_btn.setCheckable(True)
@@ -421,9 +423,16 @@ class ChatPopup(QWidget):
         self._screen_btn.toggled.connect(self._on_screen_toggled)
         self._on_screen_toggled(include_screen_default)
         ctrl_row.addWidget(self._screen_btn)
+
+        self._highlight_btn = QPushButton("✦ Highlight", card)
+        self._highlight_btn.setObjectName("ScreenPill")
+        self._highlight_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._highlight_btn.setToolTip("Underline or highlight anything on screen directly (or use Shift + Drag)")
+        self._highlight_btn.clicked.connect(self.highlight_requested.emit)
+        ctrl_row.addWidget(self._highlight_btn)
         ctrl_row.addStretch(1)
 
-        tip = QLabel("Shift + Drag to Highlight", card)
+        tip = QLabel("Shift + Drag to Underline", card)
         tip.setStyleSheet("color: #6E7485; font-size: 10.5px; font-weight: 500;")
         ctrl_row.addWidget(tip)
         body.addLayout(ctrl_row)
@@ -436,7 +445,7 @@ class ChatPopup(QWidget):
         comp_row.setSpacing(6)
 
         self._input = QLineEdit(composer)
-        self._input.setPlaceholderText("Ask, add task, or type /buddy")
+        self._input.setPlaceholderText("Ask anything, set a reminder, or type /features...")
         self._input.returnPressed.connect(self._on_send_clicked)
         comp_row.addWidget(self._input, stretch=1)
 

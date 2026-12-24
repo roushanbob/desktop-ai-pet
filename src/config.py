@@ -106,6 +106,8 @@ class AppSettings:
     shortcut_privacy_lock: str = "Ctrl+Shift+P"
     shortcut_toggle_pet: str = "Ctrl+Shift+H"
     shortcut_toggle_voice: str = "Ctrl+Shift+V"
+    shortcut_highlight: str = "Ctrl+Shift+S"
+    underline_drag_trigger: str = "Shift + Drag"
     setup_completed: bool = False
     auto_start_windows: bool = False
 

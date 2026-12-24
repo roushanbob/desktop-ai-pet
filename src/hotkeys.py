@@ -43,7 +43,7 @@ class GlobalHotkeys(QAbstractNativeEventFilter):
                     raise ValueError("Shortcut unavailable or already used by another app")
                 self.callbacks[ident] = callback
             except ValueError as exc:
-                errors.append(f"{shortcut}: {exc}. Pet par click karke mic chala sakte hain.")
+                errors.append(f"{shortcut}: {exc}. You can still click the pet to toggle voice.")
         return errors
 
     def nativeEventFilter(self, event_type, message):

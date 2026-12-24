@@ -1,7 +1,8 @@
 """Desktop AI Pet companion with local memory, adaptive language, accurate clock, and online-aware proactive voice reminders."""
+import os
 import sys
 from dataclasses import replace
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,6 +27,8 @@ from PySide6.QtWidgets import (
 )
 from src.brain_db import BrainDB
 from src.config import load_settings, save_settings, get_resource_path, LANGUAGE_OPTIONS
+from src.launch_animation import FuturisticLaunchOverlay
+from src.onboarding_wizard import OnboardingWizard
 from src.pet_window import PetWindow
 from src.chat_popup import ChatPopup
 from src.gemini_live import GeminiTextClient, GeminiLiveManager
@@ -33,6 +37,8 @@ from src.network_monitor import NetworkMonitor
 from src.proactive_speaker import ProactiveSpeaker
 from src.reminder_engine import ReminderEngine
 from src.tools_registry import ToolExecutor
+from src.ui_theme import APP_DIALOG_QSS, bring_window_to_front
+from src.underline_monitor import DirectDrawOverlay, DirectUnderlineMonitor, UNDERLINE_TRIGGER_OPTIONS
 from src.voice_fallback import FallbackVoiceManager
 from src import skins, companion
 from src.privacy_ui import request_image
@@ -46,19 +52,57 @@ class SettingsDialog(QDialog):
         self.settings = settings
         self._db = brain_db
         self._tools = tool_executor
-        self.setWindowTitle('Pet settings')
-        self.resize(650, 760)
-        outer = QVBoxLayout(self)
-        tabs = QTabWidget()
-        outer.addWidget(tabs)
+        self.rerun_setup_requested = False
+        self.setWindowTitle('Desktop AI Pet — Settings')
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setMinimumSize(640, 660)
+        self.resize(690, 740)
+        self.setStyleSheet(APP_DIALOG_QSS)
+        icon_path = get_resource_path('assets/icon.ico')
+        if icon_path.exists():
+            self.setWindowIcon(QIcon(str(icon_path)))
 
-        # Tab 1: General / Voice
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # Unified dark header matching ChatPopup & OnboardingWizard
+        header = QWidget(self)
+        header.setObjectName('DialogHeader')
+        h_lay = QVBoxLayout(header)
+        h_lay.setContentsMargins(22, 16, 22, 14)
+        h_lay.setSpacing(3)
+        h_title = QLabel('Desktop AI Pet Settings', header)
+        h_title.setObjectName('DialogTitle')
+        h_sub = QLabel('Configure your companion, Gemini API key, audio quality, local memory, and proactive reminders.', header)
+        h_sub.setObjectName('DialogSubtitle')
+        h_sub.setWordWrap(True)
+        h_lay.addWidget(h_title)
+        h_lay.addWidget(h_sub)
+        root.addWidget(header)
+
+        outer = QVBoxLayout()
+        outer.setContentsMargins(18, 14, 18, 16)
+        outer.setSpacing(12)
+        tabs = QTabWidget()
+        outer.addWidget(tabs, 1)
+
+        # Tab 1: General & Voice
         general = QWidget()
         layout = QFormLayout(general)
-        tabs.addTab(general, 'General / Voice')
+        layout.setContentsMargins(16, 16, 16, 14)
+        layout.setSpacing(10)
+        tabs.addTab(general, 'General & Voice')
         self.name = QLineEdit(settings.pet_name)
+        self.name.setPlaceholderText('e.g., Nova, Chotu, Jarvis')
         self.key = QLineEdit(settings.api_key)
-        self.key.setEchoMode(QLineEdit.Password)
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setPlaceholderText('Paste your Gemini API key (AIza...)')
         self.language = QComboBox()
         self.language.addItems(LANGUAGE_OPTIONS)
         self.language.setCurrentText(settings.language)
@@ -70,30 +114,29 @@ class SettingsDialog(QDialog):
         self.style.setCurrentText(settings.personality)
         self.size = QSpinBox()
         self.size.setRange(100, 220)
+        self.size.setSuffix(' px')
         self.size.setValue(settings.pet_size)
         for label, widget in [
-            ('Name', self.name),
-            ('Gemini API key', self.key),
-            ('Language', self.language),
+            ('Pet Name', self.name),
+            ('Gemini API Key', self.key),
+            ('Reply Language', self.language),
             ('Skin', self.skin),
             ('Personality', self.style),
-            ('Size', self.size),
+            ('Pet Size', self.size),
         ]:
             layout.addRow(label, widget)
         from src.settings_controls import ShortcutButton
         from src.audio_panel import AudioPanel
-        self.shortcut = ShortcutButton(settings.shortcut_toggle_voice)
-        layout.addRow('Mic ON / OFF shortcut', self.shortcut)
-        self.one_turn = QCheckBox('Ek jawab ke baad mic OFF')
+        self.one_turn = QCheckBox('Turn mic off automatically after one reply')
         self.one_turn.setChecked(settings.voice_one_turn)
         layout.addRow(self.one_turn)
-        self.barge = QCheckBox('Bolkar interrupt karein (headphones ke liye)')
+        self.barge = QCheckBox('Allow voice interrupt / barge-in (best with headphones)')
         self.barge.setChecked(settings.barge_in_enabled)
         layout.addRow(self.barge)
-        self.fallback = QCheckBox('Fallback voice use karein')
+        self.fallback = QCheckBox('Prefer fallback voice mode')
         self.fallback.setChecked(settings.prefer_fallback_voice)
         layout.addRow(self.fallback)
-        self.quick_controls = QCheckBox('Quick Controls ON (Wi-Fi, Bluetooth, Brightness, Volume, YouTube)')
+        self.quick_controls = QCheckBox('Enable 5 Quick Controls (Wi-Fi, Bluetooth, Brightness, Volume, YouTube)')
         self.quick_controls.setChecked(getattr(settings, 'quick_controls_enabled', True))
         layout.addRow(self.quick_controls)
         self.pause = QSpinBox()
@@ -101,26 +144,29 @@ class SettingsDialog(QDialog):
         self.pause.setSingleStep(50)
         self.pause.setSuffix(' ms')
         self.pause.setValue(settings.voice_pause_ms)
-        layout.addRow('Bolne ke baad wait', self.pause)
+        layout.addRow('End-of-Speech Pause', self.pause)
         self._mic_allowed = not settings.privacy_locked
         self._mic_btn = QPushButton(self)
         self._mic_btn.hide()
 
-        # Tab 2: Mic / Audio Quality
+        # Tab 2: Mic & Audio Quality
         self.audio = AudioPanel(self, settings)
-        tabs.addTab(self.audio, 'Mic / Audio Quality')
+        tabs.addTab(self.audio, 'Mic & Audio')
 
         # Tab 3: Memory & Profile
         mem_tab = QWidget()
         mem_layout = QVBoxLayout(mem_tab)
+        mem_layout.setContentsMargins(16, 16, 16, 14)
+        mem_layout.setSpacing(10)
         tabs.addTab(mem_tab, 'Memory & Profile')
-        self.auto_memory = QCheckBox('Local AI Memory ON (app me sab yaad rakhe)')
+        self.auto_memory = QCheckBox('Enable Local AI Memory (remember preferences privately on this PC)')
         self.auto_memory.setChecked(bool(getattr(settings, 'auto_memory_enabled', True) or settings.memory_enabled))
         mem_layout.addWidget(self.auto_memory)
         add_mem_row = QHBoxLayout()
         self.mem_input = QLineEdit()
-        self.mem_input.setPlaceholderText('e.g. Name = Roushan ya Mujhe Python pasand hai')
-        add_mem_btn = QPushButton('Add')
+        self.mem_input.setPlaceholderText('e.g., Name = Alex or I prefer concise technical explanations')
+        add_mem_btn = QPushButton('Add Fact')
+        add_mem_btn.setObjectName('PrimaryBtn')
         add_mem_btn.clicked.connect(self._add_memory_item)
         add_mem_row.addWidget(self.mem_input)
         add_mem_row.addWidget(add_mem_btn)
@@ -129,30 +175,36 @@ class SettingsDialog(QDialog):
         mem_layout.addWidget(self.mem_list)
         mem_actions = QHBoxLayout()
         del_mem_btn = QPushButton('Delete Selected')
+        del_mem_btn.setObjectName('DangerBtn')
         del_mem_btn.clicked.connect(self._delete_selected_memory)
         ref_mem_btn = QPushButton('Refresh')
         ref_mem_btn.clicked.connect(self._refresh_memory_list)
         mem_actions.addWidget(del_mem_btn)
         mem_actions.addWidget(ref_mem_btn)
+        mem_actions.addStretch(1)
         mem_layout.addLayout(mem_actions)
         self.mem_status = QLabel('')
+        self.mem_status.setObjectName('HintText')
         mem_layout.addWidget(self.mem_status)
 
         # Tab 4: Reminders
         rem_tab = QWidget()
         rem_layout = QVBoxLayout(rem_tab)
+        rem_layout.setContentsMargins(16, 16, 16, 14)
+        rem_layout.setSpacing(10)
         tabs.addTab(rem_tab, 'Reminders')
-        self.dnd_check = QCheckBox('Do Not Disturb (voice reminders pause karein)')
+        self.dnd_check = QCheckBox('Do Not Disturb (pause proactive voice reminders)')
         self.dnd_check.setChecked(bool(settings.dnd))
         rem_layout.addWidget(self.dnd_check)
         add_rem_row = QHBoxLayout()
         self.rem_title_in = QLineEdit()
-        self.rem_title_in.setPlaceholderText('Reminder title (e.g. Gym jaana hai)')
+        self.rem_title_in.setPlaceholderText('Reminder title (e.g., Team standup)')
         self.rem_time_in = QLineEdit()
-        self.rem_time_in.setPlaceholderText('Time (e.g. 10 minute baad / kal subah 9 baje)')
+        self.rem_time_in.setPlaceholderText('Time (e.g., in 10 minutes / tomorrow 9 AM)')
         self.rem_rec_in = QComboBox()
         self.rem_rec_in.addItems(['none', 'daily', 'weekly', 'weekdays'])
         add_rem_btn = QPushButton('Add')
+        add_rem_btn.setObjectName('PrimaryBtn')
         add_rem_btn.clicked.connect(self._add_reminder_item)
         add_rem_row.addWidget(self.rem_title_in, 2)
         add_rem_row.addWidget(self.rem_time_in, 2)
@@ -163,26 +215,160 @@ class SettingsDialog(QDialog):
         rem_layout.addWidget(self.rem_list)
         rem_actions = QHBoxLayout()
         cancel_rem_btn = QPushButton('Cancel Selected')
+        cancel_rem_btn.setObjectName('DangerBtn')
         cancel_rem_btn.clicked.connect(self._cancel_selected_reminder)
         ref_rem_btn = QPushButton('Refresh')
         ref_rem_btn.clicked.connect(self._refresh_reminder_list)
         rem_actions.addWidget(cancel_rem_btn)
         rem_actions.addWidget(ref_rem_btn)
+        rem_actions.addStretch(1)
         rem_layout.addLayout(rem_actions)
-        self.rem_status = QLabel('Online hone par pet khud API voice se bolega; offline hone par chup rahega aur wapas online aane par sorry bolkar yaad dilayega.')
+        self.rem_status = QLabel('When online, your pet speaks reminders via API voice. While offline it stays silent, then apologizes and delivers missed reminders once reconnected.')
+        self.rem_status.setObjectName('HintText')
         self.rem_status.setWordWrap(True)
         rem_layout.addWidget(self.rem_status)
 
-        note = QLabel('Startup par mic OFF. Shortcut ya pet par left-click se ON/OFF. Wake word nahi hai. Speaker echo ke liye interrupt option OFF rakhein.')
+        # Tab 5: Shortcuts & Underline Gesture
+        sc_tab = QWidget()
+        sc_layout = QVBoxLayout(sc_tab)
+        sc_layout.setContentsMargins(16, 16, 16, 14)
+        sc_layout.setSpacing(12)
+        tabs.addTab(sc_tab, 'Shortcuts')
+
+        kb_card = QFrame(sc_tab)
+        kb_card.setObjectName('CardPanel')
+        kb_lay = QVBoxLayout(kb_card)
+        kb_lay.setContentsMargins(16, 14, 16, 14)
+        kb_lay.setSpacing(10)
+        kb_title = QLabel('Global Keyboard Shortcuts', kb_card)
+        kb_title.setObjectName('SectionTitle')
+        kb_hint = QLabel('Click any shortcut button and press your preferred key combination (Ctrl, Alt, or Shift + key). Press Esc to cancel.', kb_card)
+        kb_hint.setObjectName('HintText')
+        kb_hint.setWordWrap(True)
+        kb_lay.addWidget(kb_title)
+        kb_lay.addWidget(kb_hint)
+
+        sc_form = QFormLayout()
+        sc_form.setSpacing(10)
+        self.shortcut = ShortcutButton(settings.shortcut_toggle_voice)
+        self.shortcut_pet = ShortcutButton(settings.shortcut_toggle_pet)
+        self.shortcut_highlight = ShortcutButton(getattr(settings, 'shortcut_highlight', 'Ctrl+Shift+S'))
+        self.shortcut_lock = ShortcutButton(settings.shortcut_privacy_lock)
+        self._shortcut_buttons = [
+            ('Mic ON / OFF', self.shortcut),
+            ('Show / Hide Pet', self.shortcut_pet),
+            ('Direct Screen Highlight', self.shortcut_highlight),
+            ('Privacy Lock (Mic & Screen)', self.shortcut_lock),
+        ]
+        for lbl, btn in self._shortcut_buttons:
+            btn.setMinimumWidth(180)
+            btn.changed.connect(self._check_shortcut_conflicts)
+            sc_form.addRow(lbl, btn)
+        kb_lay.addLayout(sc_form)
+        sc_layout.addWidget(kb_card)
+
+        mouse_card = QFrame(sc_tab)
+        mouse_card.setObjectName('CardPanel')
+        m_lay = QVBoxLayout(mouse_card)
+        m_lay.setContentsMargins(16, 14, 16, 14)
+        m_lay.setSpacing(10)
+        m_title = QLabel('Direct Screen Underline Gesture', mouse_card)
+        m_title.setObjectName('SectionTitle')
+        m_hint = QLabel('Hold the selected key and drag your mouse over any text or error on screen — your pet sees it immediately with no permission popup.', mouse_card)
+        m_hint.setObjectName('HintText')
+        m_hint.setWordWrap(True)
+        m_form = QFormLayout()
+        self.underline_trigger = QComboBox(mouse_card)
+        self.underline_trigger.addItems(UNDERLINE_TRIGGER_OPTIONS)
+        self.underline_trigger.setCurrentText(getattr(settings, 'underline_drag_trigger', 'Shift + Drag'))
+        m_form.addRow('Underline Trigger', self.underline_trigger)
+        m_lay.addWidget(m_title)
+        m_lay.addWidget(m_hint)
+        m_lay.addLayout(m_form)
+        sc_layout.addWidget(mouse_card)
+
+        sc_footer = QHBoxLayout()
+        self.shortcut_status = QLabel('✓ All shortcuts are unique and ready', sc_tab)
+        self.shortcut_status.setObjectName('StatusBadge')
+        reset_sc_btn = QPushButton('Reset to Defaults', sc_tab)
+        reset_sc_btn.clicked.connect(self._reset_shortcuts_defaults)
+        sc_footer.addWidget(self.shortcut_status, 1)
+        sc_footer.addWidget(reset_sc_btn)
+        sc_layout.addLayout(sc_footer)
+        sc_layout.addStretch(1)
+
+        note = QLabel('Mic starts OFF on launch. Left-click the pet or press your shortcut to toggle voice. Keep voice interrupt OFF when using speakers to avoid echo.')
+        note.setObjectName('HintText')
         note.setWordWrap(True)
         layout.addRow(note)
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+
+        footer = QHBoxLayout()
+        self._setup_btn = QPushButton('Run Setup Wizard')
+        self._setup_btn.clicked.connect(self._request_rerun_setup)
+        footer.addWidget(self._setup_btn)
+        footer.addStretch(1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        self._save_btn = buttons.button(QDialogButtonBox.StandardButton.Save)
+        if self._save_btn is not None:
+            self._save_btn.setObjectName('PrimaryBtn')
+            self._save_btn.setText('Save Changes')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        outer.addWidget(buttons)
-        self.mic_test.connect(lambda active: buttons.button(QDialogButtonBox.Save).setEnabled(not active))
+        footer.addWidget(buttons)
+        outer.addLayout(footer)
+        root.addLayout(outer, 1)
+        self._mic_test_active = False
+        self._shortcut_conflict = False
+        self.mic_test.connect(self._on_mic_test_changed)
+        self._check_shortcut_conflicts()
         self._refresh_memory_list()
         self._refresh_reminder_list()
+
+    def _on_mic_test_changed(self, active: bool):
+        self._mic_test_active = bool(active)
+        self._sync_save_enabled()
+
+    def _sync_save_enabled(self):
+        if self._save_btn is not None:
+            self._save_btn.setEnabled(not self._mic_test_active and not self._shortcut_conflict)
+
+    def _check_shortcut_conflicts(self, *_):
+        seen = {}
+        dups = []
+        for lbl, btn in self._shortcut_buttons:
+            val = (btn.value or '').strip().upper()
+            if not val:
+                continue
+            if val in seen:
+                dups.append(f"{btn.value} ({seen[val]} & {lbl})")
+            else:
+                seen[val] = lbl
+        self._shortcut_conflict = bool(dups)
+        if dups:
+            self.shortcut_status.setText('⚠ Conflict: ' + '; '.join(dups))
+            self.shortcut_status.setStyleSheet(
+                'color: #FCA5A5; background-color: #2A161B; border: 1px solid #7F1D1D; '
+                'border-radius: 8px; padding: 5px 10px; font-size: 11px; font-weight: 600;'
+            )
+        else:
+            self.shortcut_status.setText('✓ All shortcuts are unique and ready')
+            self.shortcut_status.setStyleSheet(
+                'color: #6EE7B7; background-color: #122620; border: 1px solid #065F46; '
+                'border-radius: 8px; padding: 5px 10px; font-size: 11px; font-weight: 600;'
+            )
+        self._sync_save_enabled()
+
+    def _reset_shortcuts_defaults(self):
+        self.shortcut.setShortcutValue('Ctrl+Shift+V')
+        self.shortcut_pet.setShortcutValue('Ctrl+Shift+H')
+        self.shortcut_highlight.setShortcutValue('Ctrl+Shift+S')
+        self.shortcut_lock.setShortcutValue('Ctrl+Shift+P')
+        self.underline_trigger.setCurrentText('Shift + Drag')
+        self._check_shortcut_conflicts()
+
+    def _request_rerun_setup(self):
+        self.rerun_setup_requested = True
+        self.reject()
 
     def _label(self, text, name):
         label = QLabel(text)
@@ -283,6 +469,10 @@ class SettingsDialog(QDialog):
             pet_size=self.size.value(),
             setup_completed=True,
             shortcut_toggle_voice=self.shortcut.value,
+            shortcut_toggle_pet=self.shortcut_pet.value,
+            shortcut_highlight=self.shortcut_highlight.value,
+            shortcut_privacy_lock=self.shortcut_lock.value,
+            underline_drag_trigger=self.underline_trigger.currentText(),
             voice_one_turn=self.one_turn.isChecked(),
             barge_in_enabled=self.barge.isChecked(),
             prefer_fallback_voice=self.fallback.isChecked(),
@@ -300,6 +490,7 @@ class Bridge(QObject):
     chunk = Signal(str)
     done = Signal(str)
     error = Signal(str)
+    action_fx = Signal(str)
 
 
 class DesktopPetApp(QObject):
@@ -343,10 +534,13 @@ class DesktopPetApp(QObject):
         self.bridge.chunk.connect(self._chat.append_assistant_chunk)
         self.bridge.done.connect(self.finished)
         self.bridge.error.connect(self.error)
+        self.bridge.action_fx.connect(lambda fx: self._pet.play_action_fx(fx, 2600))
+        self.tool_executor.on_executed = self._on_tool_executed
         self._chat.send_text_requested.connect(self.send)
         self._chat.settings_requested.connect(self.open_settings)
         self._chat.voice_toggle_requested.connect(self.toggle_voice)
         self._chat.clear_history_requested.connect(self.text.clear_history)
+        self._chat.highlight_requested.connect(self.trigger_direct_highlight)
         self._pet.left_clicked.connect(self.toggle_voice)
         self._pet.right_clicked.connect(self.toggle_chat)
         self._pet.hide_requested.connect(self._pet.hide)
@@ -366,13 +560,26 @@ class DesktopPetApp(QObject):
         self.proactive_speaker.status_message.connect(self.voice_status)
         self.reminder_engine.reminder_triggered.connect(self._on_reminder_triggered)
 
+        self._launch_overlay = None
+        self.underline_monitor = DirectUnderlineMonitor(
+            trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
+            sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
+        )
+        self.underline_monitor.bundle_ready.connect(self._on_direct_highlight)
+        self.direct_draw = DirectDrawOverlay(
+            sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
+        )
+        self.direct_draw.bundle_ready.connect(self._on_direct_highlight)
+
         self.menu = QMenu()
         for label, callback in [
             ('Chat', self.toggle_chat),
             ('Voice', self.toggle_voice),
-            ('Show pet', self._pet.show),
+            ('Highlight Screen', self.trigger_direct_highlight),
+            ('Show Pet', self._pet.show),
             ('Settings', self.open_settings),
-            ('Lock / unlock mic and screen', self.toggle_lock),
+            ('Run Setup Wizard', lambda: self.run_onboarding(play_launch_anim=True)),
+            ('Lock / Unlock Mic & Screen', self.toggle_lock),
             ('Quit', self.shutdown),
         ]:
             self.menu.addAction(label, callback)
@@ -382,25 +589,153 @@ class DesktopPetApp(QObject):
         from src.hotkeys import GlobalHotkeys
         self.hotkeys = GlobalHotkeys(app)
 
-    def start(self):
+    @staticmethod
+    def _is_headless_test() -> bool:
+        return bool(
+            os.environ.get('PYTEST_CURRENT_TEST')
+            or os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+        )
+
+    def _apply_settings(self, new_settings) -> None:
+        self.live.stop_session()
+        self.fallback.stop()
+        self._settings = new_settings
+        save_settings(self._settings)
+        self.memory_engine.update_settings(self._settings)
+        self.tool_executor.update_settings(self._settings)
+        self.reminder_engine.update_settings(self._settings)
+        self.underline_monitor.configure(
+            trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
+            sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
+            locked=self._locked,
+        )
+        for client in (self.text, self.live, self.fallback):
+            client.update_settings(self._settings)
+        self._pet.set_pet_size(self._settings.pet_size)
+        self._pet.set_companion(self._settings.skin, companion.level(self._settings))
+        self._chat.set_pet_name(self._settings.pet_name)
+
+    def _finish_startup_reveal(self) -> None:
         self._pet.place_default_position(self._settings.pet_x, self._settings.pet_y)
         self._pet.show()
         self.tray.show()
         self.register_shortcuts()
+        if not self._is_headless_test():
+            self.underline_monitor.configure(
+                trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
+                sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
+                locked=self._locked,
+            )
+            self.underline_monitor.start()
         self.network.start()
         self.reminder_engine.start()
-        self.voice_status('Mic OFF — shortcut ya pet par click karein')
+        self.voice_status('Mic OFF — click pet or press shortcut')
+
+    def trigger_direct_highlight(self) -> None:
+        if self._locked or self._settings_open:
+            if self._locked:
+                self.voice_status('Screen locked — press Privacy Lock shortcut to unlock')
+            return
+        self._chat.hide()
+        self.direct_draw.launch(sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)))
+
+    def _on_tool_executed(self, name: str, result: dict) -> None:
+        if not isinstance(result, dict):
+            return
+        if not result.get('ok'):
+            self.bridge.action_fx.emit('error')
+            return
+        if name in ('control_volume', 'control_brightness', 'control_wifi', 'control_bluetooth', 'play_youtube'):
+            self.bridge.action_fx.emit('control')
+        elif name == 'save_user_fact':
+            self.bridge.action_fx.emit('memory')
+        elif name == 'set_reminder':
+            self.bridge.action_fx.emit('reminder')
+
+    def _on_direct_highlight(self, bundle) -> None:
+        if self._locked or bundle is None:
+            return
+        self._pet.play_action_fx('highlight', 2600)
+        prompt = 'Look at what I just underlined on my screen and explain or help with it clearly and concisely.'
+        if self.live.is_active():
+            self._pet.show_bubble('Reading highlighted area...')
+            self.live.send_screen_bundle(bundle, prompt_hint=prompt)
+            return
+        if not self._settings.effective_api_key():
+            self._chat.anchor_next_to(self._pet.geometry())
+            self._chat.show()
+            self._chat.append_system_note('Set your Gemini API key in Settings to analyze highlighted screen areas.')
+            return
+        if self.busy:
+            return
+        self._chat.anchor_next_to(self._pet.geometry())
+        self._chat.show()
+        self._chat.raise_()
+        self._chat.activateWindow()
+        self._chat.append_user_message('✦ Highlighted screen area')
+        self.busy = True
+        self._chat.set_busy(True)
+        self._chat.begin_assistant_stream()
+        self._pet.set_core_state('thinking')
+        self.text.stream_reply(
+            prompt=prompt,
+            capture=bundle,
+            on_chunk=self.bridge.chunk.emit,
+            on_done=self.bridge.done.emit,
+            on_error=self.bridge.error.emit,
+        )
+
+    def _play_futuristic_launch(self, on_done) -> None:
+        self._pet.hide()
+        self._chat.hide()
+        overlay = FuturisticLaunchOverlay(
+            pet_name=self._settings.pet_name,
+            skin=self._settings.skin,
+            sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
+        )
+        self._launch_overlay = overlay
+        overlay.finished.connect(on_done)
+        overlay.start()
+
+    def run_onboarding(self, play_launch_anim: bool = True) -> None:
+        if self._settings_open:
+            return
+        self._settings_open = True
+        self.hotkeys.clear()
+        self._voice_requested = False
+        self.live.stop_session(wait=True)
+        self.fallback.stop()
+        self._chat.hide()
+        wizard = OnboardingWizard(self._settings)
+        accepted = wizard.open_in_front()
+        if accepted:
+            self._apply_settings(wizard.build_updated_settings())
+        self._settings_open = False
+        if accepted and play_launch_anim and not self._is_headless_test():
+            self._play_futuristic_launch(self._finish_startup_reveal)
+        else:
+            self._finish_startup_reveal()
+
+    def start(self):
+        self._pet.place_default_position(self._settings.pet_x, self._settings.pet_y)
+        self.tray.show()
+        if not self._settings.setup_completed and not self._is_headless_test():
+            self.run_onboarding(play_launch_anim=True)
+            return
+        self._finish_startup_reveal()
 
     def _on_reminder_triggered(self, _rid: int, spoken_text: str, is_late: bool):
         prefix = 'Missed Reminder: ' if is_late else 'Reminder: '
+        self._pet.play_action_fx('reminder', 3600)
         if spoken_text:
-            self._pet.show_bubble((prefix + spoken_text)[:120])
+            self._pet.show_bubble(prefix + spoken_text, duration_ms=5500)
             self._chat.append_system_note(prefix + spoken_text)
 
     def register_shortcuts(self):
         errors = self.hotkeys.register([
             (self._settings.shortcut_toggle_voice, self.toggle_voice),
             (self._settings.shortcut_toggle_pet, self.toggle_pet),
+            (getattr(self._settings, 'shortcut_highlight', 'Ctrl+Shift+S'), self.trigger_direct_highlight),
             (self._settings.shortcut_privacy_lock, self.toggle_lock),
         ])
         for error in errors:
@@ -420,6 +755,8 @@ class DesktopPetApp(QObject):
         else:
             self._chat.anchor_next_to(self._pet.geometry())
             self._chat.show()
+            self._chat.raise_()
+            self._chat.activateWindow()
 
     def open_settings(self):
         if self._settings_open:
@@ -429,22 +766,18 @@ class DesktopPetApp(QObject):
         self._voice_requested = False
         self.live.stop_session(wait=True)
         self.fallback.stop()
+        self._chat.hide()
         dialog = SettingsDialog(self._settings, brain_db=self.brain_db, tool_executor=self.tool_executor)
         dialog._mic_allowed = not self._locked and not self.live.is_active() and not self.fallback.is_active()
-        if dialog.exec():
-            self.live.stop_session()
-            self.fallback.stop()
-            self._settings = dialog.build_updated_settings()
-            save_settings(self._settings)
-            self.memory_engine.update_settings(self._settings)
-            self.tool_executor.update_settings(self._settings)
-            self.reminder_engine.update_settings(self._settings)
-            for client in (self.text, self.live, self.fallback):
-                client.update_settings(self._settings)
-            self._pet.set_pet_size(self._settings.pet_size)
-            self._pet.set_companion(self._settings.skin, companion.level(self._settings))
-            self._chat.set_pet_name(self._settings.pet_name)
+        bring_window_to_front(dialog)
+        accepted = dialog.exec()
+        rerun_setup = getattr(dialog, 'rerun_setup_requested', False)
+        if accepted:
+            self._apply_settings(dialog.build_updated_settings())
         self._settings_open = False
+        if rerun_setup:
+            self.run_onboarding(play_launch_anim=True)
+            return
         self.register_shortcuts()
 
     def send(self, prompt, include_screen=False):
@@ -453,6 +786,7 @@ class DesktopPetApp(QObject):
         # Handle local /remember, yaad rakho, /memory, /forget commands directly
         mem_reply = self.memory_engine.handle_command(prompt)
         if mem_reply:
+            self._pet.play_action_fx('memory', 2400)
             self.reply(mem_reply)
             return
         from src.capabilities import local_answer
@@ -495,6 +829,7 @@ class DesktopPetApp(QObject):
 
     def error(self, message):
         self.finished()
+        self._pet.play_action_fx('error', 2000)
         self._chat.append_system_note(message)
 
     def voice_state(self, state):
@@ -502,9 +837,9 @@ class DesktopPetApp(QObject):
         self._chat.set_voice_active(state in ('listening', 'thinking', 'speaking'))
         if state == 'idle':
             self._voice_requested = False
-            self.voice_status('Mic OFF — shortcut ya pet par click karein')
+            self.voice_status('Mic OFF — click pet or press shortcut')
         elif state == 'listening':
-            self.voice_status('Mic ON — boliye...')
+            self.voice_status('Mic ON — listening...')
 
     def voice_status(self, message):
         self._pet.show_bubble(message)
@@ -517,17 +852,17 @@ class DesktopPetApp(QObject):
             self._voice_requested = False
             self.live.stop_session()
             self.fallback.stop()
-            self.voice_status('Mic band ho raha hai...')
+            self.voice_status('Stopping mic...')
             return
         if self._locked:
-            self.voice_status('Mic locked — Ctrl+Shift+P se unlock karein')
+            self.voice_status('Mic locked — press Ctrl+Shift+P to unlock')
             return
         if not self._settings.effective_api_key():
             self.open_settings()
             return
         self._voice_requested = True
         self._pet.show()
-        self.voice_status('Voice connect ho rahi hai...')
+        self.voice_status('Connecting voice...')
         if self._settings.prefer_fallback_voice:
             self.start_fallback()
         else:
@@ -546,13 +881,22 @@ class DesktopPetApp(QObject):
             self.live.stop_session()
             self.fallback.stop()
             self.text.cancel_images()
+            self.direct_draw.hide()
+        self.underline_monitor.configure(
+            trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
+            sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
+            locked=self._locked,
+        )
         self.tool_executor.update_settings(self._settings)
         save_settings(self._settings)
+        self._pet.play_action_fx('locked' if self._locked else 'happy', 2000)
         self._pet.show_bubble('Privacy locked' if self._locked else 'Privacy unlocked')
 
     def shutdown(self):
         self._voice_requested = False
         self.hotkeys.close()
+        self.underline_monitor.stop()
+        self.direct_draw.hide()
         self.reminder_engine.stop()
         self.network.stop()
         self.live.stop_session()
