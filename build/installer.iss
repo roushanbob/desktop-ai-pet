@@ -54,6 +54,10 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    { Close any running DesktopPetAI instance so locked files and brain.db can be removed cleanly }
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM DesktopPetAI.exe',
+         '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(300);
     repeat
       ResultCode := -1;
       if Exec(ExpandConstant('{app}\DesktopPetAI.exe'), '--uninstall-cleanup',
