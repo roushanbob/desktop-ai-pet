@@ -190,3 +190,67 @@ def test_live_reply_and_manual_stop_release_mic(monkeypatch, one_turn):
     asyncio.run(run())
     assert closed == [True] and sum(written) == 2400
     assert sent and all(not any(item['audio'].data) for item in sent)
+
+
+def test_direct_highlight_auto_mic_no_chat_popup(monkeypatch):
+    from src.screen_overlay import CaptureBundle
+    monkeypatch.setattr(main, 'load_settings', lambda: AppSettings(api_key='test'))
+    monkeypatch.setattr(main, 'save_settings', lambda *_: None)
+    app = main.QApplication.instance() or main.QApplication([])
+    owner = main.DesktopPetApp(app)
+    owner.register_shortcuts = Mock()
+    owner.live.start_session = Mock()
+    owner.live.send_screen_bundle = Mock()
+    owner.live.is_active = Mock(return_value=False)
+    owner.fallback.start_turn = Mock()
+    owner.fallback.is_active = Mock(return_value=False)
+    bundle = CaptureBundle(
+        full_jpeg=b'full', crop_jpeg=b'crop', cursor_pos=(10, 10), mode='underline', capture_id=1
+    )
+    try:
+        owner._on_direct_highlight(bundle)
+        assert not owner._chat.isVisible(), 'Chat popup must stay closed on underline'
+        assert owner._voice_requested is True
+        owner.live.start_session.assert_called_once()
+        kwargs = owner.live.start_session.call_args.kwargs
+        assert kwargs['initial_bundle'] is bundle
+        assert 'underlined' in kwargs['initial_prompt'].lower()
+    finally:
+        owner.shutdown()
+
+
+def test_fallback_auto_explain_then_listens_for_followup(monkeypatch):
+    from src.screen_overlay import CaptureBundle
+    from src.voice_fallback import FallbackVoiceManager
+
+    voice = FallbackVoiceManager(AppSettings(api_key='test', voice_one_turn=False))
+    bundle = CaptureBundle(
+        full_jpeg=b'full', crop_jpeg=b'crop', cursor_pos=(10, 10), mode='underline', capture_id=2
+    )
+    calls = []
+    recorded = []
+
+    def fake_record():
+        recorded.append(True)
+        return b'followup-audio'
+
+    def fake_ask(wav_bytes, bnd, hint):
+        calls.append((wav_bytes, bnd, hint))
+        return 'First explanation' if wav_bytes is None else 'Followup answer'
+
+    spoken = []
+    def fake_speak(text):
+        spoken.append(text)
+        if len(spoken) == 2:
+            voice.stop()
+
+    monkeypatch.setattr(voice, '_record_utterance_wav', fake_record)
+    monkeypatch.setattr(voice, '_ask_gemini_flash_audio', fake_ask)
+    monkeypatch.setattr(voice, '_speak_text', fake_speak)
+
+    voice._run_turn(bundle, 'Explain underline', auto_explain=True)
+    assert len(calls) == 2
+    assert calls[0][0] is None and calls[0][1] is bundle  # Turn 1: direct explain without mic wait
+    assert calls[1][0] == b'followup-audio' and calls[1][1] is None  # Turn 2: mic ON for follow-up
+    assert len(recorded) == 1
+    assert spoken == ['First explanation', 'Followup answer']

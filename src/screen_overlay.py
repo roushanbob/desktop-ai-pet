@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 SMART_CROP_SIZE = 400
 MAX_FULL_WIDTH = 1280
-DRAG_THRESHOLD_PX = 14
+DRAG_THRESHOLD_PX = 10
 
 _capture_counter_lock = threading.Lock()
 _capture_counter = 0
@@ -190,22 +190,23 @@ def annotate_underline_and_crop(
 
     annotated = Image.alpha_composite(Image.alpha_composite(base, glow), core)
 
-    # Smart 2x crop around the underlined bounding box
+    # Smart 2x crop around the underlined bounding box (bias slightly upward to capture text above the underline)
     box_w = max_x - min_x
     box_h = max_y - min_y
+    crop_center_y = max(0, center_y - 16) if box_h < 40 else center_y
     if box_w > 180 or box_h > 180:
         pad = 64
         span = max(box_w + pad * 2, box_h + pad * 2, 220)
         w, h = annotated.size
         left = max(0, min(w - span, center_x - span // 2))
-        top = max(0, min(h - span, center_y - span // 2))
+        top = max(0, min(h - span, crop_center_y - span // 2))
         right = min(w, left + span)
         bottom = min(h, top + span)
         crop_img = annotated.crop((left, top, right, bottom)).resize(
             (crop_size, crop_size), Image.Resampling.LANCZOS
         )
     else:
-        crop_img = _extract_smart_2x_crop(annotated, center_x, center_y, crop_size=crop_size, zoom_factor=2.0)
+        crop_img = _extract_smart_2x_crop(annotated, center_x, crop_center_y, crop_size=crop_size, zoom_factor=2.0)
 
     resized_full = _resize_full_screen(annotated, max_width=max_width)
     resized_full = _stamp_capture_badge(resized_full, capture_id, window_title)
@@ -386,9 +387,20 @@ class NeonUnderlineOverlay(QWidget):
         painter.setOpacity(max(0.0, min(1.0, self._opacity)))
 
         path = QPainterPath()
-        path.moveTo(self._points[0])
-        for pt in self._points[1:]:
-            path.lineTo(pt)
+        path.moveTo(float(self._points[0].x()), float(self._points[0].y()))
+        if len(self._points) == 2:
+            path.lineTo(float(self._points[1].x()), float(self._points[1].y()))
+        else:
+            for i in range(1, len(self._points) - 1):
+                p1 = self._points[i]
+                p2 = self._points[i + 1]
+                path.quadTo(
+                    float(p1.x()),
+                    float(p1.y()),
+                    (p1.x() + p2.x()) * 0.5,
+                    (p1.y() + p2.y()) * 0.5,
+                )
+            path.lineTo(float(self._points[-1].x()), float(self._points[-1].y()))
 
         # Outer neon cyan glow
         for width, alpha in ((18, 45), (12, 95), (7, 175)):

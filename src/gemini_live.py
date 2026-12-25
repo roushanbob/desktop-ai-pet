@@ -169,10 +169,14 @@ class GeminiTextClient:
                 user_parts.append(
                     types.Part.from_bytes(data=capture.full_jpeg, mime_type="image/jpeg")
                 )
+                if capture.crop_jpeg:
+                    user_parts.append(
+                        types.Part.from_bytes(data=capture.crop_jpeg, mime_type="image/jpeg")
+                    )
                 kind_note = (
-                    "The user shared a highlighted screen area."
-                    if capture.mode in ("underline", "area")
-                    else "The user shared an approved screen view."
+                    "Image 1 is the full screen with a glowing cyan underline; Image 2 is a 2x zoomed close-up of the underlined area."
+                    if capture.mode in ("underline", "area") and capture.crop_jpeg
+                    else ("The user shared a highlighted screen area." if capture.mode in ("underline", "area") else "The user shared an approved screen view.")
                 )
                 prompt_text = f"[Approved screen #{capture.capture_id}. {kind_note}]\n{prompt}"
             else:
@@ -741,13 +745,22 @@ class GeminiLiveManager(QObject):
                             await session.send_realtime_input(
                                 video=types.Blob(data=bundle.full_jpeg, mime_type="image/jpeg")
                             )
+                            if bundle.crop_jpeg and not self._stop_event.is_set():
+                                await asyncio.sleep(0.08)
+                                await session.send_realtime_input(
+                                    video=types.Blob(data=bundle.crop_jpeg, mime_type="image/jpeg")
+                                )
                             if not self._stop_event.is_set():
-                                await asyncio.sleep(0.18)
+                                await asyncio.sleep(0.16)
                             if not self._stop_event.is_set():
+                                crop_note = (
+                                    " The second frame is a 2x zoomed close-up of the exact glowing cyan underlined area — use it to read small text accurately."
+                                    if bundle.crop_jpeg else ""
+                                )
                                 await session.send_realtime_input(
                                     text=(
                                         f"[NEW SCREENSHOT #{bundle.capture_id} — IGNORE ALL PREVIOUS SCREENSHOTS/WINDOWS. "
-                                        f"Answer ONLY from THIS brand-new image #{bundle.capture_id}.] {hint}"
+                                        f"Answer ONLY from THIS brand-new image #{bundle.capture_id}.{crop_note}] {hint}"
                                     )
                                 )
                         finally:

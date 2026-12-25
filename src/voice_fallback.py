@@ -159,8 +159,9 @@ class FallbackVoiceManager(QObject):
         self,
         bundle: Optional[CaptureBundle] = None,
         prompt_hint: str = "",
+        auto_explain: bool = False,
     ) -> None:
-        """Start one hands-free fallback voice turn (Listen -> Flash Audio+Vision -> Speak)."""
+        """Start hands-free fallback voice (optionally explaining an underlined screen first, then listening)."""
         if self._thread and self._thread.is_alive():
             self.status_message.emit("Please wait for the current voice turn to finish.")
             return
@@ -168,7 +169,7 @@ class FallbackVoiceManager(QObject):
         self._active = True
         self._thread = threading.Thread(
             target=self._run_turn,
-            args=(bundle, prompt_hint),
+            args=(bundle, prompt_hint, auto_explain),
             name="FallbackVoiceThread",
             daemon=True,
         )
@@ -187,12 +188,14 @@ class FallbackVoiceManager(QObject):
         self.status_message.emit("Interrupted — listening...")
         return True
 
-    def stop(self) -> None:
+    def stop(self, wait: bool = False) -> None:
         self._stop_event.set()
         self._interrupted_event.clear()
         self._stop_tts_playback()
         self._speaking = False
         self._active = False
+        if wait and self._thread is not None and self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1.5)
 
     def _stop_tts_playback(self) -> None:
         proc = self._tts_proc
@@ -257,19 +260,30 @@ class FallbackVoiceManager(QObject):
 
     def _ask_gemini_flash_audio(
         self,
-        wav_bytes: bytes,
+        wav_bytes: Optional[bytes],
         bundle: Optional[CaptureBundle],
         prompt_hint: str,
     ) -> str:
         from google.genai import types
 
         settings = self._settings
-        parts = [types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav")]
+        parts = []
+        if wav_bytes:
+            parts.append(types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"))
 
         if bundle is not None:
             parts.append(types.Part.from_bytes(data=bundle.full_jpeg, mime_type="image/jpeg"))
-            parts.append(types.Part.from_text(
-                text=f"[Approved screen #{bundle.capture_id}] Look at the approved screen image and answer the voice question. {prompt_hint}"))
+            if bundle.crop_jpeg:
+                parts.append(types.Part.from_bytes(data=bundle.crop_jpeg, mime_type="image/jpeg"))
+            crop_note = (
+                " Image 1 is the full screen with a glowing cyan underline; Image 2 is a 2x zoomed close-up of the underlined area."
+                if bundle.crop_jpeg else ""
+            )
+            if wav_bytes:
+                text_prompt = f"[Approved screen #{bundle.capture_id}.{crop_note}] Look at the approved screen image and answer the voice question. {prompt_hint}"
+            else:
+                text_prompt = f"[Approved screen #{bundle.capture_id}.{crop_note}] {prompt_hint or 'Explain what is underlined clearly and concisely in 1-3 short spoken sentences.'}"
+            parts.append(types.Part.from_text(text=text_prompt))
         else:
             parts.append(
                 types.Part.from_text(
@@ -450,40 +464,45 @@ class FallbackVoiceManager(QObject):
             self._tts_proc=None
 
 
-    def _run_turn(self, bundle: Optional[CaptureBundle], prompt_hint: str) -> None:
+    def _run_turn(self, bundle: Optional[CaptureBundle], prompt_hint: str, auto_explain: bool = False) -> None:
         try:
             cur_bundle = bundle
             cur_hint = prompt_hint
+            direct_explain = bool(auto_explain and bundle is not None)
             while not self._stop_event.is_set():
                 self._interrupted_event.clear()
-                self.state_changed.emit("listening")
-                self.status_message.emit("Listening...")
-
                 pcm_bytes: Optional[bytes] = None
                 wav_bytes: Optional[bytes] = None
-                if "_record_utterance_wav" in self.__dict__:
-                    wav_bytes = self._record_utterance_wav()
+                was_direct_explain = False
+                if direct_explain:
+                    direct_explain = False
+                    was_direct_explain = True
                 else:
-                    pcm_bytes = self._record_utterance_pcm()
-                if self._stop_event.is_set():
-                    return
-                if pcm_bytes is None and not wav_bytes:
-                    self.status_message.emit("No speech detected")
-                    return
-                if pcm_bytes is not None and not pcm_bytes:
-                    self.status_message.emit("No speech detected")
-                    return
+                    self.state_changed.emit("listening")
+                    self.status_message.emit("Listening...")
+                    if "_record_utterance_wav" in self.__dict__:
+                        wav_bytes = self._record_utterance_wav()
+                    else:
+                        pcm_bytes = self._record_utterance_pcm()
+                    if self._stop_event.is_set():
+                        return
+                    if pcm_bytes is None and not wav_bytes:
+                        self.status_message.emit("No speech detected")
+                        return
+                    if pcm_bytes is not None and not pcm_bytes:
+                        self.status_message.emit("No speech detected")
+                        return
 
                 self.state_changed.emit("thinking")
 
-                # Send the manually recorded voice turn to Gemini.
+                # Send the voice or direct-underline turn to Gemini.
                 if not self._settings.effective_api_key():
                     self.status_message.emit("Set a Gemini API key to use voice chat.")
                     return
 
-                self.status_message.emit("Thinking (Gemini Flash)...")
-                if wav_bytes is None:
-                    wav_bytes = pcm16_to_wav_bytes(pcm_bytes or b"", SAMPLE_RATE)
+                self.status_message.emit("Explaining underlined area..." if cur_bundle is not None and not wav_bytes and not pcm_bytes else "Thinking (Gemini Flash)...")
+                if wav_bytes is None and pcm_bytes is not None:
+                    wav_bytes = pcm16_to_wav_bytes(pcm_bytes, SAMPLE_RATE)
                 reply = self._ask_gemini_flash_audio(wav_bytes, cur_bundle, cur_hint)
                 if self._stop_event.is_set():
                     return
@@ -501,7 +520,7 @@ class FallbackVoiceManager(QObject):
                     cur_bundle = None
                     cur_hint = ""
                     continue
-                if self._settings.voice_one_turn or self._stop_event.wait(.55):
+                if (self._settings.voice_one_turn and not was_direct_explain) or self._stop_event.wait(.55):
                     return
                 cur_bundle, cur_hint = None, ""
         except Exception as exc:

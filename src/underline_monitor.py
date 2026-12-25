@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import math
 import sys
 from typing import List, Optional, Tuple
@@ -19,6 +20,8 @@ from src.screen_overlay import (
     get_physical_cursor_pos,
 )
 
+logger = logging.getLogger(__name__)
+
 UNDERLINE_TRIGGER_OPTIONS = [
     "Shift + Drag",
     "Alt + Drag",
@@ -30,6 +33,7 @@ _VK_LBUTTON = 0x01
 _VK_SHIFT = 0x10
 _VK_CONTROL = 0x11
 _VK_MENU = 0x12  # Alt
+_VK_ESCAPE = 0x1B
 
 
 def _key_down(vk: int) -> bool:
@@ -66,7 +70,7 @@ class DirectUnderlineMonitor(QObject):
         self._points: List[Tuple[int, int]] = []
         self._overlay = NeonUnderlineOverlay()
         self._timer = QTimer(self)
-        self._timer.setInterval(25)
+        self._timer.setInterval(8)  # ~120 FPS responsive stroke tracking
         self._timer.timeout.connect(self._poll)
 
     def configure(self, trigger: str, sound_enabled: bool = True, locked: bool = False) -> None:
@@ -90,6 +94,16 @@ class DirectUnderlineMonitor(QObject):
             self._points.clear()
             self._overlay.hide()
 
+    def _finalize_capture(self, pts: List[Tuple[int, int]]) -> None:
+        if self._locked:
+            return
+        try:
+            bundle = capture_direct_screen(pts)
+            play_audio_cue("cue_highlight.wav", self._sound_enabled)
+            self.bundle_ready.emit(bundle)
+        except Exception:
+            logger.exception("Direct underline screen capture failed")
+
     def _poll(self) -> None:
         if self._locked or self._trigger == "Disabled":
             return
@@ -103,10 +117,13 @@ class DirectUnderlineMonitor(QObject):
                 self._points = [(px, py)]
                 self._overlay.start_stroke(px, py)
         else:
+            if _key_down(_VK_ESCAPE):
+                self._cancel_drag()
+                return
             if lbtn:
                 px, py = get_physical_cursor_pos()
                 lx, ly = self._points[-1]
-                if math.hypot(px - lx, py - ly) >= 3.0:
+                if math.hypot(px - lx, py - ly) >= 2.0:
                     self._points.append((px, py))
                     self._overlay.add_point(px, py)
             else:
@@ -118,12 +135,8 @@ class DirectUnderlineMonitor(QObject):
                     dx = max(p[0] for p in pts) - min(p[0] for p in pts)
                     dy = max(p[1] for p in pts) - min(p[1] for p in pts)
                     if math.hypot(dx, dy) >= DRAG_THRESHOLD_PX:
-                        try:
-                            bundle = capture_direct_screen(pts)
-                            play_audio_cue("cue_highlight.wav", self._sound_enabled)
-                            self.bundle_ready.emit(bundle)
-                        except Exception:
-                            pass
+                        # Wait one frame so the hidden overlay never bleeds into the screenshot
+                        QTimer.singleShot(25, lambda p=pts: self._finalize_capture(p))
 
 
 class DirectDrawOverlay(QWidget):
@@ -189,6 +202,14 @@ class DirectDrawOverlay(QWidget):
             self._physical_pts.append(get_physical_cursor_pos())
             self.update()
 
+    def _finalize_capture(self, pts: List[Tuple[int, int]]) -> None:
+        try:
+            bundle = capture_direct_screen(pts)
+            play_audio_cue("cue_highlight.wav", self._sound_enabled)
+            self.bundle_ready.emit(bundle)
+        except Exception:
+            logger.exception("DirectDrawOverlay screen capture failed")
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if not self._drawing:
             return
@@ -201,12 +222,8 @@ class DirectDrawOverlay(QWidget):
             dx = max(p[0] for p in pts) - min(p[0] for p in pts)
             dy = max(p[1] for p in pts) - min(p[1] for p in pts)
             if math.hypot(dx, dy) >= DRAG_THRESHOLD_PX:
-                try:
-                    bundle = capture_direct_screen(pts)
-                    play_audio_cue("cue_highlight.wav", self._sound_enabled)
-                    self.bundle_ready.emit(bundle)
-                except Exception:
-                    pass
+                # Wait one frame so the dark tint and pill never appear in the screenshot
+                QTimer.singleShot(25, lambda p=pts: self._finalize_capture(p))
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -226,9 +243,20 @@ class DirectDrawOverlay(QWidget):
 
         if len(self._logical_pts) >= 2:
             path = QPainterPath()
-            path.moveTo(self._logical_pts[0])
-            for pt in self._logical_pts[1:]:
-                path.lineTo(pt)
+            path.moveTo(float(self._logical_pts[0].x()), float(self._logical_pts[0].y()))
+            if len(self._logical_pts) == 2:
+                path.lineTo(float(self._logical_pts[1].x()), float(self._logical_pts[1].y()))
+            else:
+                for i in range(1, len(self._logical_pts) - 1):
+                    p1 = self._logical_pts[i]
+                    p2 = self._logical_pts[i + 1]
+                    path.quadTo(
+                        float(p1.x()),
+                        float(p1.y()),
+                        (p1.x() + p2.x()) * 0.5,
+                        (p1.y() + p2.y()) * 0.5,
+                    )
+                path.lineTo(float(self._logical_pts[-1].x()), float(self._logical_pts[-1].y()))
             for width, alpha in ((18, 45), (12, 95), (7, 175)):
                 pen = QPen(QColor(0, 240, 255, alpha), width)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)

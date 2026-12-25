@@ -668,37 +668,37 @@ class DesktopPetApp(QObject):
             self.bridge.action_fx.emit('reminder')
 
     def _on_direct_highlight(self, bundle) -> None:
-        if self._locked or bundle is None:
+        if self._locked or self._settings_open or bundle is None:
             return
         self._pet.play_action_fx('highlight', 2600)
-        prompt = 'Look at what I just underlined on my screen and explain or help with it clearly and concisely.'
+        prompt = (
+            'Look closely at what I just underlined in glowing cyan on my screen '
+            '(use the zoomed close-up image to read small text accurately). '
+            'Explain or help with it clearly and concisely in 1-3 short spoken sentences, '
+            'then stay ready for my follow-up voice question.'
+        )
+        if not self._settings.effective_api_key():
+            self._pet.show_bubble('Set your Gemini API key in Settings first.')
+            return
+
+        # Never open Chat Popup on underline: explain directly via voice and keep mic ON.
+        self._pet.show()
+        self._voice_requested = True
+
         if self.live.is_active():
-            self._pet.show_bubble('Reading highlighted area...')
+            self._pet.show_bubble('Explaining underlined area...')
             self.live.send_screen_bundle(bundle, prompt_hint=prompt)
             return
-        if not self._settings.effective_api_key():
-            self._chat.anchor_next_to(self._pet.geometry())
-            self._chat.show()
-            self._chat.append_system_note('Set your Gemini API key in Settings to analyze highlighted screen areas.')
-            return
-        if self.busy:
-            return
-        self._chat.anchor_next_to(self._pet.geometry())
-        self._chat.show()
-        self._chat.raise_()
-        self._chat.activateWindow()
-        self._chat.append_user_message('✦ Highlighted screen area')
-        self.busy = True
-        self._chat.set_busy(True)
-        self._chat.begin_assistant_stream()
-        self._pet.set_core_state('thinking')
-        self.text.stream_reply(
-            prompt=prompt,
-            capture=bundle,
-            on_chunk=self.bridge.chunk.emit,
-            on_done=self.bridge.done.emit,
-            on_error=self.bridge.error.emit,
-        )
+
+        if self.fallback.is_active():
+            self.fallback.stop(wait=True)
+
+        if self._settings.prefer_fallback_voice:
+            self._pet.show_bubble('Explaining underlined area...')
+            self.fallback.start_turn(bundle=bundle, prompt_hint=prompt, auto_explain=True)
+        else:
+            self._pet.show_bubble('Mic ON — explaining underlined area...')
+            self.live.start_session(initial_bundle=bundle, initial_prompt=prompt)
 
     def _play_futuristic_launch(self, on_done) -> None:
         self._pet.hide()
@@ -890,7 +890,12 @@ class DesktopPetApp(QObject):
     def start_fallback(self, *args):
         self.live.stop_session()
         if self._voice_requested and not self._locked and not self._settings_open:
-            self.fallback.start_turn()
+            bundle = args[0] if len(args) >= 1 else None
+            prompt_hint = args[1] if len(args) >= 2 else ''
+            if bundle is not None:
+                self.fallback.start_turn(bundle=bundle, prompt_hint=prompt_hint, auto_explain=True)
+            else:
+                self.fallback.start_turn()
 
     def toggle_lock(self):
         self._locked = not self._locked
