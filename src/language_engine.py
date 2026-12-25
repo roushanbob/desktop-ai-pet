@@ -140,7 +140,7 @@ def prompt_instruction(lang_code: str, auto_mirror: bool = True) -> str:
 
     if auto_mirror:
         return (
-            "STRICT LANGUAGE MIRRORING RULE: Always detect the language of the user's LATEST spoken or typed message "
+            "STRICT LANGUAGE MIRRORING RULE: Always mirror the exact language of the user's LATEST spoken or typed message "
             "and reply ONLY in that EXACT language. "
             "If the user speaks or writes in English -> reply 100% in natural English (do NOT mix Hindi words). "
             "If the user speaks or writes in Hindi -> reply in natural Hindi. "
