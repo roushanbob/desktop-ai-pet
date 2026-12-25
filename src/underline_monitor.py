@@ -57,7 +57,10 @@ def _trigger_modifiers_held(trigger: str) -> bool:
 
 
 class DirectUnderlineMonitor(QObject):
-    """Lightweight timer-based modifier + mouse-drag neon underline monitor (no global hooks)."""
+    """Lightweight dual-rate modifier + mouse-drag neon underline monitor (no global hooks)."""
+
+    _IDLE_POLL_MS = 45    # ~22 Hz idle check (~0% CPU)
+    _ACTIVE_POLL_MS = 8   # ~120 FPS smooth tracking while dragging
 
     bundle_ready = Signal(object)  # CaptureBundle
 
@@ -70,7 +73,7 @@ class DirectUnderlineMonitor(QObject):
         self._points: List[Tuple[int, int]] = []
         self._overlay = NeonUnderlineOverlay()
         self._timer = QTimer(self)
-        self._timer.setInterval(8)  # ~120 FPS responsive stroke tracking
+        self._timer.setInterval(self._IDLE_POLL_MS)
         self._timer.timeout.connect(self._poll)
 
     def configure(self, trigger: str, sound_enabled: bool = True, locked: bool = False) -> None:
@@ -93,6 +96,7 @@ class DirectUnderlineMonitor(QObject):
             self._dragging = False
             self._points.clear()
             self._overlay.hide()
+            self._timer.setInterval(self._IDLE_POLL_MS)
 
     def _finalize_capture(self, pts: List[Tuple[int, int]]) -> None:
         if self._locked:
@@ -114,6 +118,7 @@ class DirectUnderlineMonitor(QObject):
             if lbtn and mod_ok:
                 px, py = get_physical_cursor_pos()
                 self._dragging = True
+                self._timer.setInterval(self._ACTIVE_POLL_MS)
                 self._points = [(px, py)]
                 self._overlay.start_stroke(px, py)
         else:
@@ -129,6 +134,7 @@ class DirectUnderlineMonitor(QObject):
             else:
                 pts = list(self._points)
                 self._dragging = False
+                self._timer.setInterval(self._IDLE_POLL_MS)
                 self._points.clear()
                 self._overlay.hide()
                 if len(pts) >= 2:

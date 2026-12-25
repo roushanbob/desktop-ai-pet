@@ -27,8 +27,6 @@ from PySide6.QtWidgets import (
 )
 from src.brain_db import BrainDB
 from src.config import load_settings, save_settings, get_resource_path, LANGUAGE_OPTIONS, set_windows_autostart
-from src.launch_animation import FuturisticLaunchOverlay
-from src.onboarding_wizard import OnboardingWizard
 from src.pet_window import PetWindow
 from src.chat_popup import ChatPopup
 from src.gemini_live import GeminiTextClient, GeminiLiveManager
@@ -41,7 +39,6 @@ from src.ui_theme import APP_DIALOG_QSS, bring_window_to_front
 from src.underline_monitor import DirectDrawOverlay, DirectUnderlineMonitor, UNDERLINE_TRIGGER_OPTIONS
 from src.voice_fallback import FallbackVoiceManager
 from src import skins, companion
-from src.privacy_ui import request_image
 
 
 class SettingsDialog(QDialog):
@@ -701,6 +698,7 @@ class DesktopPetApp(QObject):
             self.live.start_session(initial_bundle=bundle, initial_prompt=prompt)
 
     def _play_futuristic_launch(self, on_done) -> None:
+        from src.launch_animation import FuturisticLaunchOverlay
         self._pet.hide()
         self._chat.hide()
         overlay = FuturisticLaunchOverlay(
@@ -715,6 +713,7 @@ class DesktopPetApp(QObject):
     def run_onboarding(self, play_launch_anim: bool = True) -> None:
         if self._settings_open:
             return
+        from src.onboarding_wizard import OnboardingWizard
         self._settings_open = True
         self.hotkeys.clear()
         self._voice_requested = False
@@ -820,6 +819,7 @@ class DesktopPetApp(QObject):
         if include_screen:
             if self._locked:
                 return
+            from src.privacy_ui import request_image
             capture = request_image(self)
             if capture is None:
                 return

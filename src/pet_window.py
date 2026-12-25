@@ -42,10 +42,26 @@ class _SmoothSpriteCanvas(QWidget):
         self.setFixedSize(size_px, size_px)
 
         self._anim_timer = QTimer(self)
-        self._anim_timer.setInterval(33)  # ~30 FPS silky smooth motion
+        self._anim_timer.setInterval(66)  # Adaptive FPS: 15 FPS idle, 30 FPS active, 5 FPS sleep
         self._anim_timer.timeout.connect(self._tick_anim)
 
+    def _target_interval_ms(self) -> int:
+        if (
+            self.celebrate
+            or self.action_fx
+            or self.hovered
+            or self.anim_state in ("speaking", "listening", "thinking", "dragging")
+        ):
+            return 33  # ~30 FPS responsive active motion
+        if self.anim_state == "sleep":
+            return 200  # ~5 FPS ultra-low CPU while sleeping
+        return 66  # ~15 FPS low-CPU idle
+
     def _tick_anim(self) -> None:
+        target = self._target_interval_ms()
+        if self._anim_timer.interval() != target:
+            self._anim_timer.setInterval(target)
+        scale = target / 33.0
         speed = {
             "speaking": 0.16,
             "listening": 0.12,
@@ -53,7 +69,7 @@ class _SmoothSpriteCanvas(QWidget):
             "dragging": 0.08,
             "sleep": 0.035,
         }.get(self.anim_state, 0.075)
-        self._phase = (self._phase + speed) % (math.pi * 200.0)
+        self._phase = (self._phase + speed * scale) % (math.pi * 200.0)
         self.update()
 
     def set_movie(self, movie: Optional[QMovie]) -> None:

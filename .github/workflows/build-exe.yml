@@ -55,6 +55,23 @@ jobs:
             --collect-all=av `
             --collect-all=rapidocr `
             --collect-all=onnxruntime `
+            --exclude-module=PySide6.QtWebEngineCore `
+            --exclude-module=PySide6.QtWebEngineWidgets `
+            --exclude-module=PySide6.QtWebEngineQuick `
+            --exclude-module=PySide6.Qt3DCore `
+            --exclude-module=PySide6.Qt3DRender `
+            --exclude-module=PySide6.QtQml `
+            --exclude-module=PySide6.QtQuick `
+            --exclude-module=PySide6.QtQuickWidgets `
+            --exclude-module=PySide6.QtDesigner `
+            --exclude-module=PySide6.QtPdf `
+            --exclude-module=PySide6.QtMultimedia `
+            --exclude-module=PySide6.QtSql `
+            --exclude-module=PySide6.QtCharts `
+            --exclude-module=tkinter `
+            --exclude-module=matplotlib `
+            --exclude-module=pytest `
+            --exclude-module=IPython `
             src/main.py
 
       - name: Compile all-in-one Windows Setup Installer (Inno Setup)
