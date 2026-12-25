@@ -27,7 +27,7 @@ except ImportError:  # Allows running pure-Python tests without Qt installed
 
 from src.config import AppSettings, DEFAULT_LIVE_MODELS
 from src import compat
-from src.screen_overlay import CaptureBundle
+from src.screen_overlay import CaptureBundle, capture_live_frame
 from src.voice_fallback import compute_pcm16_rms, enhance_pcm16_chunk
 
 logger = logging.getLogger(__name__)
@@ -38,10 +38,12 @@ MIC_CHUNK_FRAMES = 1024  # ~64 ms low-latency chunks
 SPK_CHUNK_FRAMES = 1200
 QUOTA_COOLDOWN_SECONDS = 600  # Remember exhausted Live model for 10 min before retrying
 SPEECH_ACTIVITY_RMS = 110.0
-SPEAKER_ECHO_TAIL_SECONDS = 0.55  # Keep mic muted briefly after speaker finishes to prevent echo loop
+SPEAKER_ECHO_TAIL_SECONDS = 0.25  # Short echo-tail guard after speaker finishes
+HEADPHONE_ECHO_TAIL_SECONDS = 0.08
 INITIAL_CUE_MUTE_SECONDS = 0.0    # Manual activation has no chime to clip the first syllable.
-BARGE_IN_RMS = 1550.0             # Loud direct user speech overrides speaker echo gate
-BARGE_IN_CONSECUTIVE_CHUNKS = 3   # ~190 ms sustained loud speech to prevent click false-triggers
+BARGE_IN_RMS = 420.0              # Pre-AGC echo-removed RMS for speaker barge-in
+BARGE_IN_HEADPHONE_RMS = 190.0    # Pre-AGC RMS for instant headphone barge-in
+BARGE_IN_CONSECUTIVE_CHUNKS = 2   # ~128 ms sustained user speech for snappy, click-safe interrupt
 
 
 def is_quota_or_capacity_error(err_text: str) -> bool:
@@ -288,6 +290,8 @@ class GeminiLiveManager(QObject):
         self._exhausted_models: Dict[str, float] = {}
 
         self._out_media_queue: Optional[asyncio.Queue] = None
+        self._live_screen_enabled: bool = False
+        self._live_screen_event: Optional[asyncio.Event] = None
         self._play_generation = 0
         self._playback_queue: "queue.Queue[bytes]" = queue.Queue(maxsize=250)
         self._pending_initial_bundle: Optional[CaptureBundle] = None
@@ -295,6 +299,8 @@ class GeminiLiveManager(QObject):
         self._latest = (None, "")
         self._speaker_active_until: float = 0.0
         self._barge_in_hits: int = 0
+        self._suppress_playback_until_turn_end: bool = False
+        self._active_out_stream = None
 
     def update_settings(self, settings: AppSettings) -> None:
         self._exhausted_models.clear()
@@ -344,6 +350,27 @@ class GeminiLiveManager(QObject):
 
     def is_active(self) -> bool:
         return self._session_active or bool(self._thread and self._thread.is_alive())
+
+    def is_live_screen_enabled(self) -> bool:
+        return self._live_screen_enabled
+
+    def set_live_screen_enabled(self, enabled: bool) -> None:
+        """Enable or disable continuous live screen streaming during an active Gemini Live session."""
+        flag = bool(enabled)
+        self._live_screen_enabled = flag
+        if flag:
+            self._had_image = True
+            self._resumption_handle = None
+        loop = self._loop
+        ev = self._live_screen_event
+        if loop and loop.is_running() and ev is not None:
+            try:
+                if flag:
+                    loop.call_soon_threadsafe(ev.set)
+                else:
+                    loop.call_soon_threadsafe(ev.clear)
+            except RuntimeError:
+                pass
 
     def start_session(
         self,
@@ -457,11 +484,20 @@ class GeminiLiveManager(QObject):
         return self._session_active and self.is_mic_muted_for_echo()
 
     def interrupt_speech(self) -> bool:
-        """Immediately stop AI playback (barge-in) and return to listening."""
+        """Immediately hard-cut AI playback (barge-in), drop stale in-flight audio, and return to listening."""
         if not self._session_active:
             return False
         was_speaking = self.is_mic_muted_for_echo()
+        self._suppress_playback_until_turn_end = True
         self._drain_playback()
+        out = self._active_out_stream
+        if out is not None:
+            abort = getattr(out, "abort", None)
+            if callable(abort):
+                try:
+                    abort()
+                except Exception:
+                    pass
         self._barge_in_hits = 0
         if was_speaking:
             self.interrupted.emit()
@@ -533,6 +569,7 @@ class GeminiLiveManager(QObject):
             self._loop = None
 
             self._out_media_queue = None
+            self._live_screen_event = None
             if self._had_image or self._stop_event.is_set():
                 self._resumption_handle = None
             latest = self._latest
@@ -582,12 +619,16 @@ class GeminiLiveManager(QObject):
         )
 
         self._out_media_queue = asyncio.Queue()
+        self._live_screen_event = asyncio.Event()
+        if self._live_screen_enabled:
+            self._live_screen_event.set()
         mic_async_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=10)
         media_idle_event = asyncio.Event()
         media_idle_event.set()
         reply_done = asyncio.Event()
         loop = asyncio.get_running_loop()
-        last_activity_ts = [time.monotonic()]
+        session_started_ts = time.monotonic()
+        last_activity_ts = [session_started_ts]
         idle_limit = max(0, int(self._settings.live_idle_timeout_seconds))
 
         self.state_changed.emit("thinking")
@@ -613,6 +654,17 @@ class GeminiLiveManager(QObject):
 
             speaker_stop = threading.Event()
 
+            echo_tail = (
+                HEADPHONE_ECHO_TAIL_SECONDS
+                if getattr(self._settings, "audio_mode", "Auto") == "Headphones"
+                else SPEAKER_ECHO_TAIL_SECONDS
+            )
+            barge_rms = (
+                BARGE_IN_HEADPHONE_RMS
+                if getattr(self._settings, "audio_mode", "Auto") == "Headphones"
+                else BARGE_IN_RMS
+            )
+
             def _speaker_worker():
                 try:
                     with Stream(sd.RawOutputStream, playback=True,
@@ -621,12 +673,13 @@ class GeminiLiveManager(QObject):
                         dtype="int16",
                         blocksize=SPK_CHUNK_FRAMES,
                     ) as out_stream:
+                        self._active_out_stream = out_stream
                         generation=self._play_generation
                         tempo,renderer=Tempo(self._settings),Speaker(self._settings)
                         fresh=True
                         while not speaker_stop.is_set() and not self._stop_event.is_set():
                             try:
-                                block=self._playback_queue.get(timeout=.09)
+                                block=self._playback_queue.get(timeout=.05)
                             except queue.Empty:
                                 block=b""
                             if generation!=self._play_generation:
@@ -636,7 +689,7 @@ class GeminiLiveManager(QObject):
                             if fresh and block:
                                 # Small jitter buffer on first packet only.
                                 try:
-                                    block+=self._playback_queue.get(timeout=.055)
+                                    block+=self._playback_queue.get(timeout=.04)
                                 except queue.Empty:
                                     pass
                             fresh=not block
@@ -645,13 +698,20 @@ class GeminiLiveManager(QObject):
                                 if generation!=self._play_generation or speaker_stop.is_set() or self._stop_event.is_set():
                                     break
                                 chunk=renderer.process(rendered[offset:offset+2400])
-                                self._speaker_active_until=time.monotonic()+.05+SPEAKER_ECHO_TAIL_SECONDS
+                                self._speaker_active_until=time.monotonic()+.05+echo_tail
                                 if cleaner.echo:
                                     echo.feed(chunk)
-                                out_stream.write(chunk)
+                                try:
+                                    out_stream.write(chunk)
+                                except Exception:
+                                    if generation!=self._play_generation:
+                                        break
+                                    raise
                 except Exception:
                     logger.exception("Live playback error")
                     speaker_stop.set()
+                finally:
+                    self._active_out_stream = None
 
             speaker_thread = threading.Thread(target=_speaker_worker, name="LiveSpeaker", daemon=True)
 
@@ -708,7 +768,10 @@ class GeminiLiveManager(QObject):
                     enhanced=cleaner.process(chunk)
                     if self.is_mic_muted_for_echo():
                         lead.append(enhanced)
-                        if cleaner.active and compute_pcm16_rms(enhanced)>=BARGE_IN_RMS:
+                        pre_gain_rms = float(getattr(cleaner, "raw_level", 0.0) or 0.0)
+                        if pre_gain_rms <= 0.0:
+                            pre_gain_rms = compute_pcm16_rms(chunk)
+                        if pre_gain_rms >= barge_rms and (cleaner.active or pre_gain_rms >= barge_rms * 1.25):
                             self._barge_in_hits+=1
                         else:
                             self._barge_in_hits=0
@@ -742,27 +805,50 @@ class GeminiLiveManager(QObject):
                                 return
                             if self._latest[0] is bundle:
                                 self._latest = (None, "")
-                            await session.send_realtime_input(
-                                video=types.Blob(data=bundle.full_jpeg, mime_type="image/jpeg")
+                            crop_note = (
+                                " The second image is a 2x zoomed close-up of the exact glowing cyan underlined area — use it to read small text accurately."
+                                if bundle.crop_jpeg else ""
                             )
-                            if bundle.crop_jpeg and not self._stop_event.is_set():
-                                await asyncio.sleep(0.08)
-                                await session.send_realtime_input(
-                                    video=types.Blob(data=bundle.crop_jpeg, mime_type="image/jpeg")
-                                )
-                            if not self._stop_event.is_set():
-                                await asyncio.sleep(0.16)
-                            if not self._stop_event.is_set():
-                                crop_note = (
-                                    " The second frame is a 2x zoomed close-up of the exact glowing cyan underlined area — use it to read small text accurately."
-                                    if bundle.crop_jpeg else ""
-                                )
-                                await session.send_realtime_input(
-                                    text=(
-                                        f"[NEW SCREENSHOT #{bundle.capture_id} — IGNORE ALL PREVIOUS SCREENSHOTS/WINDOWS. "
-                                        f"Answer ONLY from THIS brand-new image #{bundle.capture_id}.{crop_note}] {hint}"
+                            prompt_text = (
+                                f"[NEW SCREENSHOT #{bundle.capture_id} — IGNORE ALL PREVIOUS SCREENSHOTS/WINDOWS. "
+                                f"Answer ONLY from THIS brand-new image #{bundle.capture_id}.{crop_note}] {hint}"
+                            )
+                            sent_atomic = False
+                            send_cc = getattr(session, "send_client_content", None)
+                            if callable(send_cc):
+                                try:
+                                    parts = [
+                                        types.Part.from_bytes(data=bundle.full_jpeg, mime_type="image/jpeg"),
+                                    ]
+                                    if bundle.crop_jpeg:
+                                        parts.append(
+                                            types.Part.from_bytes(data=bundle.crop_jpeg, mime_type="image/jpeg")
+                                        )
+                                    parts.append(types.Part.from_text(text=prompt_text))
+                                    await send_cc(
+                                        turns=[types.Content(role="user", parts=parts)],
+                                        turn_complete=True,
                                     )
+                                    sent_atomic = True
+                                except Exception as exc:
+                                    logger.debug("send_client_content fallback to realtime_input: %s", exc)
+                            if not sent_atomic and not self._stop_event.is_set():
+                                # Cold-start settle so realtime video stream registers the first frame before text.
+                                age = time.monotonic() - session_started_ts
+                                if age < 0.45:
+                                    await asyncio.sleep(0.45 - age)
+                                await session.send_realtime_input(
+                                    video=types.Blob(data=bundle.full_jpeg, mime_type="image/jpeg")
                                 )
+                                if bundle.crop_jpeg and not self._stop_event.is_set():
+                                    await asyncio.sleep(1.05)
+                                    await session.send_realtime_input(
+                                        video=types.Blob(data=bundle.crop_jpeg, mime_type="image/jpeg")
+                                    )
+                                if not self._stop_event.is_set():
+                                    await asyncio.sleep(0.35)
+                                if not self._stop_event.is_set():
+                                    await session.send_realtime_input(text=prompt_text)
                         finally:
                             bundle = None
                             while True:
@@ -771,6 +857,47 @@ class GeminiLiveManager(QObject):
                                 except asyncio.QueueEmpty:
                                     break
                             media_idle_event.set()
+
+            async def _live_screen_loop():
+                """Stream fresh live screen frames (~1.5s) while Screen Vision is ON so Gemini sees page changes."""
+                last_fp: Optional[bytes] = None
+                last_sent_ts: float = 0.0
+                while not self._stop_event.is_set():
+                    if not self._live_screen_enabled:
+                        last_fp = None
+                        try:
+                            await asyncio.wait_for(self._live_screen_event.wait(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            continue
+                        if self._stop_event.is_set() or not self._live_screen_enabled:
+                            continue
+                    await media_idle_event.wait()
+                    if self._stop_event.is_set() or not self._live_screen_enabled:
+                        continue
+                    try:
+                        captured = await asyncio.to_thread(
+                            capture_live_frame,
+                            getattr(self._settings, "blocked_apps", ""),
+                        )
+                    except Exception as exc:
+                        logger.debug("Live screen capture skipped: %s", exc)
+                        captured = None
+                    if captured is not None and not self._stop_event.is_set() and self._live_screen_enabled:
+                        frame_jpeg, fp = captured
+                        now_m = time.monotonic()
+                        changed = True
+                        if last_fp is not None and len(fp) == len(last_fp):
+                            diff = sum(abs(a - b) for a, b in zip(fp, last_fp)) / float(len(fp))
+                            changed = diff >= 3.5
+                        if changed or (now_m - last_sent_ts) >= 6.0:
+                            self._had_image = True
+                            self._resumption_handle = None
+                            await session.send_realtime_input(
+                                video=types.Blob(data=frame_jpeg, mime_type="image/jpeg")
+                            )
+                            last_fp = fp
+                            last_sent_ts = now_m
+                    await asyncio.sleep(1.5)
 
             async def _idle_quota_guard():
                 """Auto-disconnect Live WebSocket after N seconds of silence to preserve free API quota."""
@@ -806,6 +933,7 @@ class GeminiLiveManager(QObject):
                             continue
 
                         if getattr(sc, "interrupted", False):
+                            self._suppress_playback_until_turn_end = False
                             self._drain_playback()
                             self.interrupted.emit()
                             self.turn_finished.emit()
@@ -814,16 +942,20 @@ class GeminiLiveManager(QObject):
 
                         in_tr = getattr(sc, "input_transcription", None)
                         if in_tr and getattr(in_tr, "text", None):
+                            self._suppress_playback_until_turn_end = False
                             self._live_user_buf.append(in_tr.text)
                             self.user_transcript.emit(in_tr.text)
 
                         out_tr = getattr(sc, "output_transcription", None)
                         if out_tr and getattr(out_tr, "text", None):
-                            self._live_model_buf.append(out_tr.text)
-                            self.assistant_transcript.emit(out_tr.text)
+                            if not self._suppress_playback_until_turn_end:
+                                self._live_model_buf.append(out_tr.text)
+                                self.assistant_transcript.emit(out_tr.text)
 
                         model_turn = getattr(sc, "model_turn", None)
                         if model_turn and getattr(model_turn, "parts", None):
+                            if self._suppress_playback_until_turn_end:
+                                continue
                             for part in model_turn.parts:
                                 inline = getattr(part, "inline_data", None)
                                 if inline and getattr(inline, "data", None):
@@ -831,7 +963,7 @@ class GeminiLiveManager(QObject):
                                     est_dur = len(inline.data) / float(SPK_SAMPLE_RATE * 2)
                                     self._speaker_active_until = max(
                                         self._speaker_active_until,
-                                        time.monotonic() + est_dur + SPEAKER_ECHO_TAIL_SECONDS,
+                                        time.monotonic() + est_dur + echo_tail,
                                     )
                                     try:
                                         self._playback_queue.put_nowait(inline.data)
@@ -842,6 +974,7 @@ class GeminiLiveManager(QObject):
                                             self._playback_queue.put_nowait(inline.data)
 
                         if getattr(sc, "turn_complete", False):
+                            self._suppress_playback_until_turn_end = False
                             self._flush_live_transcripts()
                             self.reply_completed.emit()
                             self.turn_finished.emit()
@@ -862,6 +995,7 @@ class GeminiLiveManager(QObject):
                     tasks = [
                         asyncio.create_task(_send_mic_loop()),
                         asyncio.create_task(_send_media_loop()),
+                        asyncio.create_task(_live_screen_loop()),
                         asyncio.create_task(_receive_loop()),
                         asyncio.create_task(_idle_quota_guard()),
                     ]

@@ -16,14 +16,15 @@ from typing import Optional
 APP_DIR_NAME = "DesktopPetAI"
 
 DEFAULT_LIVE_MODELS = [
-    "gemini-live-1",
-    "gemini-3.8-live",
-    "gemini-4-live",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
+    "gemini-2.5-flash-native-audio-preview-09-2025",
+    "gemini-2.0-flash-live-001",
 ]
 
 DEFAULT_TEXT_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
 ]
 
 DEFAULT_VOICES = [

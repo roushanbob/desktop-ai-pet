@@ -254,3 +254,60 @@ def test_fallback_auto_explain_then_listens_for_followup(monkeypatch):
     assert calls[1][0] == b'followup-audio' and calls[1][1] is None  # Turn 2: mic ON for follow-up
     assert len(recorded) == 1
     assert spoken == ['First explanation', 'Followup answer']
+
+
+def test_live_first_underline_atomic_and_live_screen_stream(monkeypatch):
+    from src import gemini_live as live, audio_quality
+    from src.screen_overlay import CaptureBundle
+
+    class FakeStream:
+        def __init__(self, factory, **kw):
+            self.kw = kw
+        def __enter__(self):
+            return self
+        def write(self, data):
+            pass
+        def __exit__(self, *args):
+            pass
+
+    cc_calls, rt_calls = [], []
+    session = MagicMock()
+    async def send_cc(turns, turn_complete=True):
+        cc_calls.append((turns, turn_complete))
+    async def send_rt(**kwargs):
+        rt_calls.append(kwargs)
+    async def receive():
+        await asyncio.sleep(5)
+        if False:
+            yield None
+
+    session.send_client_content = send_cc
+    session.send_realtime_input = send_rt
+    session.receive = receive
+    client = MagicMock()
+    client.aio.__aenter__.return_value = client.aio
+    client.aio.live.connect.return_value.__aenter__.return_value = session
+
+    monkeypatch.setattr(compat, 'client_for', lambda _: client)
+    monkeypatch.setattr(live, 'Stream', FakeStream)
+    monkeypatch.setattr(live, 'capture_live_frame', lambda _blocked='': (b'live-frame-1', bytes([20] * 256)))
+    monkeypatch.setattr(audio_quality, 'Cleaner', lambda *a: NS(echo=None, active=False, process=lambda b: b))
+
+    manager = live.GeminiLiveManager(AppSettings(api_key='test', voice_one_turn=False))
+    manager.set_live_screen_enabled(True)
+    manager._pending_initial_bundle = CaptureBundle(
+        full_jpeg=b'full-jpg', crop_jpeg=b'crop-jpg', cursor_pos=(10, 10), mode='underline', capture_id=1
+    )
+    manager._pending_initial_prompt = 'Explain this underlined text'
+
+    async def run():
+        task = asyncio.create_task(manager._live_session_main('fake-model'))
+        await asyncio.sleep(0.35)
+        manager.stop_session()
+        await asyncio.wait_for(task, 3)
+
+    asyncio.run(run())
+    assert len(cc_calls) == 1
+    turns, turn_complete = cc_calls[0]
+    assert turn_complete is True and len(turns) == 1 and len(turns[0].parts) == 3
+    assert any('video' in item and item['video'].data == b'live-frame-1' for item in rt_calls)

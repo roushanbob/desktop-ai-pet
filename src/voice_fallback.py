@@ -34,7 +34,7 @@ except ImportError:  # Allows running pure-Python tests without Qt installed
 
 from src.config import AppSettings
 from src import compat
-from src.screen_overlay import CaptureBundle
+from src.screen_overlay import CaptureBundle, capture_live_frame, _next_capture_id
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +45,9 @@ MIN_ADAPTIVE_RMS = 75.0
 MAX_ADAPTIVE_RMS = 520.0
 MAX_RECORD_SECONDS = 14.0
 WAIT_SPEECH_TIMEOUT = 8.0
-BARGE_IN_RMS = 1550.0
-BARGE_IN_CONSECUTIVE_BLOCKS = 3  # ~150 ms loud user speech cuts off TTS
+BARGE_IN_RMS = 420.0
+BARGE_IN_HEADPHONE_RMS = 190.0
+BARGE_IN_CONSECUTIVE_BLOCKS = 2  # ~100 ms sustained user speech cuts off TTS
 
 
 def compute_pcm16_rms(pcm_bytes: bytes) -> float:
@@ -146,11 +147,18 @@ class FallbackVoiceManager(QObject):
         self._thread: Optional[threading.Thread] = None
         self._active = False
         self._speaking = False
+        self._live_screen_enabled = False
         self._interrupted_event = threading.Event()
         self._tts_proc: Optional[subprocess.Popen] = None
 
     def update_settings(self, settings: AppSettings) -> None:
         self._settings = settings
+
+    def set_live_screen_enabled(self, enabled: bool) -> None:
+        self._live_screen_enabled = bool(enabled)
+
+    def is_live_screen_enabled(self) -> bool:
+        return self._live_screen_enabled
 
     def is_active(self) -> bool:
         return self._active or bool(self._thread and self._thread.is_alive())
@@ -285,9 +293,14 @@ class FallbackVoiceManager(QObject):
                 text_prompt = f"[Approved screen #{bundle.capture_id}.{crop_note}] {prompt_hint or 'Explain what is underlined clearly and concisely in 1-3 short spoken sentences.'}"
             parts.append(types.Part.from_text(text=text_prompt))
         else:
+            lang_rule = (
+                "Reply in the EXACT same language the user just spoke (if they spoke English -> reply 100% in English with no Hindi words; if Hindi -> Hindi; if Hinglish -> Hinglish)."
+                if (settings.language or "Auto").strip().lower() == "auto"
+                else f"Reply in {settings.language}."
+            )
             parts.append(
                 types.Part.from_text(
-                    text="Understand this Hindi/Hinglish/English voice message, including Indian accents and mixed English terms. Ignore noise. Give a direct useful answer in 1-3 short sentences in the selected language. If words are unclear, ask briefly; do not guess."
+                    text=f"Understand this Hindi/Hinglish/English voice message, including Indian accents and mixed English terms. Ignore noise. Give a direct useful answer in 1-3 short sentences. {lang_rule} If words are unclear, ask briefly; do not guess."
                 )
             )
 
@@ -420,6 +433,11 @@ class FallbackVoiceManager(QObject):
                     logger.warning("Barge-in unavailable: %s",exc)
             output=stack.enter_context(Stream(sd.RawOutputStream, playback=True,samplerate=24000,channels=1,
                 dtype="int16",blocksize=1200))
+            barge_rms = (
+                BARGE_IN_HEADPHONE_RMS
+                if getattr(self._settings, "audio_mode", "Auto") == "Headphones"
+                else BARGE_IN_RMS
+            )
             hits=0
             for pos in range(0,len(data),2400):
                 if self._stop_event.is_set() or self._interrupted_event.is_set():
@@ -429,8 +447,10 @@ class FallbackVoiceManager(QObject):
                 echo.feed(chunk)
                 output.write(chunk)
                 while not captured.empty():
-                    clean=cleaner.process(captured.get_nowait())
-                    hits=hits+1 if cleaner.active and compute_pcm16_rms(clean)>=BARGE_IN_RMS else 0
+                    raw_mic = captured.get_nowait()
+                    clean=cleaner.process(raw_mic)
+                    pre_rms = float(getattr(cleaner, "raw_level", 0.0) or 0.0) or compute_pcm16_rms(raw_mic)
+                    hits=hits+1 if pre_rms>=barge_rms and (cleaner.active or pre_rms>=barge_rms*1.25) else 0
                     if hits>=BARGE_IN_CONSECUTIVE_BLOCKS:
                         self.interrupt_speech()
                         break
@@ -500,6 +520,22 @@ class FallbackVoiceManager(QObject):
                     self.status_message.emit("Set a Gemini API key to use voice chat.")
                     return
 
+                if cur_bundle is None and self._live_screen_enabled and not self._settings.privacy_locked:
+                    try:
+                        live_shot = capture_live_frame(getattr(self._settings, "blocked_apps", ""))
+                        if live_shot is not None:
+                            jpeg_bytes, _fp = live_shot
+                            cur_bundle = CaptureBundle(
+                                full_jpeg=jpeg_bytes,
+                                crop_jpeg=b"",
+                                cursor_pos=(0, 0),
+                                mode="screen",
+                                capture_id=_next_capture_id(),
+                                window_title="",
+                                captured_at=time.time(),
+                            )
+                    except Exception as exc:
+                        logger.debug("Fallback live screen capture skipped: %s", exc)
                 self.status_message.emit("Explaining underlined area..." if cur_bundle is not None and not wav_bytes and not pcm_bytes else "Thinking (Gemini Flash)...")
                 if wav_bytes is None and pcm_bytes is not None:
                     wav_bytes = pcm16_to_wav_bytes(pcm_bytes, SAMPLE_RATE)

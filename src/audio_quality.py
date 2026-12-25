@@ -81,6 +81,7 @@ class Cleaner:
         self.ambient=[]
         self.detector=None
         self.active=False
+        self.raw_level=0.
         self.hang=0
         self.onset=0
         if self.mode!="Low CPU":
@@ -98,6 +99,7 @@ class Cleaner:
             x=self.echo.remove(x)
         x,self.state=signal.sosfilt(self.sos,x,zi=self.state)
         level=rms(x)
+        self.raw_level=level
         ratio={"Noisy Room":2.8,"Quiet Room":1.45,"Headphones":1.5}.get(self.mode,2.)
         threshold=max(65,self.noise*ratio)/self.sensitivity
         self.prob=0.

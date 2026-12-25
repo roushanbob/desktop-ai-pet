@@ -137,6 +137,7 @@ class ChatPopup(QWidget):
     settings_requested = Signal()
     clear_history_requested = Signal()
     highlight_requested = Signal()
+    screen_vision_toggled = Signal(bool)
 
     def __init__(self, pet_name: str = "Chotu", include_screen_default: bool = False, parent=None):
         super().__init__(parent)
@@ -464,6 +465,16 @@ class ChatPopup(QWidget):
     def _on_screen_toggled(self, checked: bool) -> None:
         self._include_screen = checked
         self._screen_btn.setText("Screen Vision: ON" if checked else "Screen Vision: OFF")
+        self.screen_vision_toggled.emit(checked)
+
+    def set_screen_vision(self, enabled: bool) -> None:
+        was_blocked = self._screen_btn.blockSignals(True)
+        try:
+            self._screen_btn.setChecked(bool(enabled))
+            self._include_screen = bool(enabled)
+            self._screen_btn.setText("Screen Vision: ON" if enabled else "Screen Vision: OFF")
+        finally:
+            self._screen_btn.blockSignals(was_blocked)
 
     def set_pet_name(self, name: str) -> None:
         self._pet_name = name
@@ -579,7 +590,6 @@ class ChatPopup(QWidget):
 
 
     def _trigger_quick_action(self, label: str, prompt: str) -> None:
-        self._screen_btn.setChecked(False)
         self.append_user_message(label)
         self.send_text_requested.emit(prompt, True)
 
@@ -589,13 +599,10 @@ class ChatPopup(QWidget):
             return
         self._input.clear()
         if command(text):
-            self._screen_btn.setChecked(False)
             self.send_text_requested.emit(text, False)
             return
         self.append_user_message(text)
-        include = self._include_screen
-        self._screen_btn.setChecked(False)
-        self.send_text_requested.emit(text, include)
+        self.send_text_requested.emit(text, self._include_screen)
 
     def _on_clear_clicked(self) -> None:
         self._active_stream_bubble = None

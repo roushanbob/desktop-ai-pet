@@ -336,7 +336,10 @@ class MemoryEngine:
         profile = self.db.get_profile()
         if profile:
             compact_profile = dict(list(profile.items())[:12])
-            sections.append("User profile: " + json.dumps(compact_profile, ensure_ascii=False))
+            if (getattr(self._settings, "language", "Auto") or "Auto").strip().lower() == "auto":
+                compact_profile.pop("preferred_language", None)
+            if compact_profile:
+                sections.append("User profile: " + json.dumps(compact_profile, ensure_ascii=False))
 
         memories = (
             self.db.search_memories(query, limit=max_memories)

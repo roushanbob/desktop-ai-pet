@@ -551,6 +551,7 @@ class DesktopPetApp(QObject):
         self._chat.voice_toggle_requested.connect(self.toggle_voice)
         self._chat.clear_history_requested.connect(self.text.clear_history)
         self._chat.highlight_requested.connect(self.trigger_direct_highlight)
+        self._chat.screen_vision_toggled.connect(self._on_screen_vision_toggled)
         self._pet.left_clicked.connect(self.toggle_voice)
         self._pet.right_clicked.connect(self.toggle_chat)
         self._pet.hide_requested.connect(self._pet.hide)
@@ -642,6 +643,17 @@ class DesktopPetApp(QObject):
         self.network.start()
         self.reminder_engine.start()
         self.voice_status('Mic OFF — click pet or press shortcut')
+
+    def _on_screen_vision_toggled(self, enabled: bool) -> None:
+        if enabled and self._locked:
+            self._chat.set_screen_vision(False)
+            self.live.set_live_screen_enabled(False)
+            self.fallback.set_live_screen_enabled(False)
+            self.voice_status('Screen locked — press Privacy Lock shortcut to unlock')
+            return
+        self.live.set_live_screen_enabled(enabled)
+        self.fallback.set_live_screen_enabled(enabled)
+        self.voice_status('Live Screen Vision: ON' if enabled else 'Live Screen Vision: OFF')
 
     def trigger_direct_highlight(self) -> None:
         if self._locked or self._settings_open:
@@ -819,10 +831,26 @@ class DesktopPetApp(QObject):
         if include_screen:
             if self._locked:
                 return
-            from src.privacy_ui import request_image
-            capture = request_image(self)
-            if capture is None:
-                return
+            if getattr(self._settings, 'review_before_sharing', False):
+                from src.privacy_ui import request_image
+                capture = request_image(self)
+                if capture is None:
+                    return
+            else:
+                from src.screen_overlay import capture_live_frame, CaptureBundle, _next_capture_id
+                import time as _time
+                live_shot = capture_live_frame(getattr(self._settings, 'blocked_apps', ''))
+                if live_shot is not None:
+                    jpeg_bytes, _fp = live_shot
+                    capture = CaptureBundle(
+                        full_jpeg=jpeg_bytes,
+                        crop_jpeg=b'',
+                        cursor_pos=(0, 0),
+                        mode='screen',
+                        capture_id=_next_capture_id(),
+                        window_title='',
+                        captured_at=_time.time(),
+                    )
         self.busy = True
         self._chat.set_busy(True)
         self._chat.begin_assistant_stream()
@@ -902,6 +930,9 @@ class DesktopPetApp(QObject):
         self._settings.privacy_locked = self._locked
         if self._locked:
             self._voice_requested = False
+            self.live.set_live_screen_enabled(False)
+            self.fallback.set_live_screen_enabled(False)
+            self._chat.set_screen_vision(False)
             self.live.stop_session()
             self.fallback.stop()
             self.text.cancel_images()

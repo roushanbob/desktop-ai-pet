@@ -303,6 +303,51 @@ def capture_direct_screen(points: Optional[List[Tuple[int, int]]] = None) -> Cap
     )
 
 
+def _is_blocked_window_title(title: str, blocked_apps: str = "") -> bool:
+    low = (title or "").strip().casefold()
+    if not low:
+        return False
+    try:
+        from src.privacy import PRIVATE
+    except Exception:
+        PRIVATE = ("incognito", "inprivate", "private browsing", "private window", "private tab")
+    terms = list(PRIVATE)
+    if blocked_apps:
+        terms.extend(line.strip().casefold() for line in blocked_apps.splitlines() if line.strip())
+    return any(term in low for term in terms)
+
+
+def capture_live_frame(
+    blocked_apps: str = "",
+    max_width: int = 1024,
+    quality: int = 72,
+) -> Optional[Tuple[bytes, bytes]]:
+    """Capture a lightweight live JPEG frame + 16x16 grayscale fingerprint for continuous Gemini Live vision.
+
+    Returns None if the foreground window matches private/blocked rules or capture fails.
+    """
+    title = _active_window_title()
+    if _is_blocked_window_title(title, blocked_apps):
+        return None
+    import mss
+
+    with mss.mss() as sct:
+        monitors = sct.monitors[1:] or [sct.monitors[0]]
+        ref_x, ref_y = get_physical_cursor_pos()
+        mon = monitors[0]
+        for m in monitors:
+            if m["left"] <= ref_x < m["left"] + m["width"] and m["top"] <= ref_y < m["top"] + m["height"]:
+                mon = m
+                break
+        raw = sct.grab(mon)
+        img = Image.frombytes("RGB", raw.size, raw.rgb)
+
+    fingerprint = img.convert("L").resize((16, 16), Image.Resampling.BILINEAR).tobytes()
+    resized = _resize_full_screen(img, max_width=max_width)
+    stamped = _stamp_capture_badge(resized, 0, f"LIVE SCREEN | {title}" if title else "LIVE SCREEN")
+    return _encode_jpeg(stamped, quality=quality), fingerprint
+
+
 
 
 

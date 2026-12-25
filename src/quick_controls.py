@@ -46,12 +46,95 @@ def _run_powershell(script: str, timeout: float = 12.0) -> Tuple[int, str, str]:
 
 def _get_pycaw_endpoint():
     from ctypes import POINTER, cast
+    import comtypes
     from comtypes import CLSCTX_ALL
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
+    try:
+        comtypes.CoInitialize()
+    except Exception:
+        pass
+
     devices = AudioUtilities.GetSpeakers()
+    endpoint = getattr(devices, "EndpointVolume", None)
+    if endpoint is not None:
+        return endpoint
     interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
     return cast(interface, POINTER(IAudioEndpointVolume))
+
+
+def _powershell_volume(act: str, level: Optional[int], step: int) -> Dict[str, Any]:
+    """Zero-dependency Windows Core Audio (IAudioEndpointVolume) fallback when pycaw is unavailable."""
+    lvl_val = -1 if level is None else _clamp_percent(level)
+    step_val = max(1, _clamp_percent(step, default=10))
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+$code = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class CoreAudioVol {{
+    [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolume {{
+        int _0(); int _1(); int _2(); int _3();
+        int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+        int _5();
+        int GetMasterVolumeLevelScalar(out float pfLevel);
+        int _7(); int _8(); int _9(); int _10();
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+        int GetMute(out bool pbMute);
+    }}
+    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice {{
+        int Activate(ref Guid id, int clsCtx, IntPtr activationParams, out IAudioEndpointVolume aev);
+    }}
+    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator {{
+        int _0();
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);
+    }}
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    class MMDeviceEnumeratorComObject {{ }}
+
+    public static string Run(string act, int level, int step) {{
+        var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+        IMMDevice speakers;
+        Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out speakers));
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        IAudioEndpointVolume aev;
+        Marshal.ThrowExceptionForHR(speakers.Activate(ref iid, 23, IntPtr.Zero, out aev));
+        float curScalar;
+        bool muted;
+        Marshal.ThrowExceptionForHR(aev.GetMasterVolumeLevelScalar(out curScalar));
+        Marshal.ThrowExceptionForHR(aev.GetMute(out muted));
+        int cur = (int)Math.Round(curScalar * 100.0f);
+        if (act == "get") return cur + "|" + (muted ? "1" : "0");
+        if (act == "mute") {{
+            Marshal.ThrowExceptionForHR(aev.SetMute(true, Guid.Empty));
+            return cur + "|1";
+        }}
+        if (act == "unmute") {{
+            Marshal.ThrowExceptionForHR(aev.SetMute(false, Guid.Empty));
+            return cur + "|0";
+        }}
+        int target = cur;
+        if (act == "set") target = level >= 0 ? level : cur;
+        else if (act == "up") target = Math.Min(100, cur + (level >= 0 ? Math.Max(1, level) : step));
+        else if (act == "down") target = Math.Max(0, cur - (level >= 0 ? Math.Max(1, level) : step));
+        Marshal.ThrowExceptionForHR(aev.SetMute(false, Guid.Empty));
+        Marshal.ThrowExceptionForHR(aev.SetMasterVolumeLevelScalar(target / 100.0f, Guid.Empty));
+        return target + "|0";
+    }}
+}}
+'@
+if (-not ('CoreAudioVol' -as [type])) {{ Add-Type -TypeDefinition $code -Language CSharp }}
+Write-Output ([CoreAudioVol]::Run('{act}', {lvl_val}, {step_val}))
+"""
+    code, out, err = _run_powershell(ps_script, timeout=12.0)
+    if code == 0 and "|" in out:
+        lvl_s, mute_s = out.splitlines()[-1].strip().split("|", 1)
+        return {"ok": True, "level": _clamp_percent(lvl_s), "muted": mute_s.strip() == "1"}
+    return {"ok": False, "error": err or out or "Windows Core Audio volume control failed."}
 
 
 def control_volume(action: str = "get", level: Optional[int] = None, step: int = 10) -> Dict[str, Any]:
@@ -88,11 +171,9 @@ def control_volume(action: str = "get", level: Optional[int] = None, step: int =
         endpoint.SetMute(0, None)
         endpoint.SetMasterVolumeLevelScalar(target / 100.0, None)
         return {"ok": True, "level": target, "muted": False}
-    except ImportError:
-        return {"ok": False, "error": "Install pycaw on Windows for volume control (pip install pycaw)."}
     except Exception as exc:
-        logger.warning("Volume control failed: %s", exc)
-        return {"ok": False, "error": f"Volume control failed: {exc}"}
+        logger.debug("pycaw volume control unavailable (%s), falling back to Core Audio PowerShell", exc)
+        return _powershell_volume(act, level, step)
 
 
 # ---------------------------------------------------------------------------
@@ -109,8 +190,10 @@ def _wmi_get_brightness() -> Optional[int]:
 
 
 def _wmi_set_brightness(target: int) -> bool:
+    val = _clamp_percent(target)
     code, _, _ = _run_powershell(
-        f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1, {int(target)})"
+        f"Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | "
+        f"Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{ Timeout = [uint32]1; Brightness = [byte]{val} }} | Out-Null"
     )
     return code == 0
 

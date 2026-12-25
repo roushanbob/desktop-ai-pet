@@ -34,10 +34,22 @@ _STRONG_HINGLISH_WORDS = {
     "namaste", "shukriya", "dhanyawad", "zaroor", "bilkul", "sirf", "bahut", "bohot",
     "thoda", "zyada", "jyada", "waqt", "samay", "kaam", "paisa", "paani", "khana",
 }
+_COMMON_ENGLISH_EXCLUSIONS = {
+    "you", "the", "and", "for", "are", "not", "all", "one", "two", "can", "get", "set",
+    "run", "see", "say", "use", "way", "day", "new", "now", "old", "own", "too", "big",
+    "top", "hot", "but", "out", "off", "end", "put", "let", "cut", "bit", "lot", "box",
+    "job", "pay", "tax", "law", "war", "art", "arm", "leg", "ear", "eye", "red", "bed",
+    "cup", "hat", "pen", "key", "map", "net", "web", "app", "tab", "win", "fix", "bug",
+    "tag", "tip", "try", "ask", "add", "age", "air", "act", "aim", "aid", "man", "bus",
+    "bar", "car", "mat", "log", "son", "sun", "par", "per", "office", "message", "messages",
+    "whatsapp", "youtube", "google", "chrome", "laptop", "computer", "meeting", "project",
+    "assignment", "download", "call", "email", "mail", "file", "code", "phone", "class",
+    "college", "time", "report", "please", "rahul",
+}
 _ROMAN_HINDI_EXTRA = {
     w.lower()
     for w in ROMAN_HINDI_WORDS.values()
-    if w.isascii() and w.isalpha() and len(w) >= 3 and w.lower() not in {"you", "the", "and", "for", "are", "not", "all", "one", "office", "message", "messages", "whatsapp", "youtube", "google", "chrome", "laptop", "computer", "meeting", "project", "assignment", "download", "call", "email", "mail", "file", "code", "phone", "class", "college", "time", "report", "please", "rahul"}
+    if w.isascii() and w.isalpha() and len(w) >= 3 and w.lower() not in _COMMON_ENGLISH_EXCLUSIONS
 }
 HINGLISH_VOCAB = _STRONG_HINGLISH_WORDS | _ROMAN_HINDI_EXTRA
 
@@ -119,7 +131,7 @@ def prompt_instruction(lang_code: str, auto_mirror: bool = True) -> str:
             "Reply clearly in natural conversational Hindi (Devanagari script). "
             "Keep technical terms and app names natural."
         ),
-        LANG_ENGLISH: "Reply clearly in concise, friendly English.",
+        LANG_ENGLISH: "Reply clearly in concise, friendly English (do not mix Hindi words).",
         LANG_HINGLISH: (
             "Reply naturally in friendly Hinglish (casual Hindi + English mix in Roman script "
             "unless the user writes in Devanagari)."
@@ -128,9 +140,12 @@ def prompt_instruction(lang_code: str, auto_mirror: bool = True) -> str:
 
     if auto_mirror:
         return (
-            f"Default user language: {lang_code}. {base} "
-            "Always mirror the exact language of the user's latest message: "
-            "if they speak/write Hindi -> reply in Hindi; English -> English; Hinglish -> Hinglish."
+            "STRICT LANGUAGE MIRRORING RULE: Always detect the language of the user's LATEST spoken or typed message "
+            "and reply ONLY in that EXACT language. "
+            "If the user speaks or writes in English -> reply 100% in natural English (do NOT mix Hindi words). "
+            "If the user speaks or writes in Hindi -> reply in natural Hindi. "
+            "If the user mixes Hindi and English (Hinglish) -> reply in friendly Hinglish. "
+            "Ignore the language of older messages whenever the user switches language."
         )
     return base
 

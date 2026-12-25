@@ -227,7 +227,20 @@ class ProactiveSpeaker(QObject):
         tempo, renderer = Tempo(self._settings), Speaker(self._settings)
 
         async with client.aio as api, api.live.connect(model=model_name, config=cfg) as session:
-            await session.send_realtime_input(text=prompt)
+            sent_cc = False
+            send_cc = getattr(session, "send_client_content", None)
+            if callable(send_cc):
+                try:
+                    from google.genai import types
+                    await send_cc(
+                        turns=[types.Content(role="user", parts=[types.Part.from_text(text=prompt)])],
+                        turn_complete=True,
+                    )
+                    sent_cc = True
+                except Exception as exc:
+                    logger.debug("Proactive send_client_content fallback: %s", exc)
+            if not sent_cc:
+                await session.send_realtime_input(text=prompt)
             with Stream(
                 sd.RawOutputStream,
                 playback=True,
