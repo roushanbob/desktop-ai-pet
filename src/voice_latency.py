@@ -74,7 +74,7 @@ class VoiceWarmup:
             result = await asyncio.wrap_future(slot[1])
             if result is not None:
                 return result
-        return make_processors(profile)
+        return await asyncio.to_thread(make_processors, profile)
 
     def close(self):
         with self.lock:
@@ -87,9 +87,8 @@ class HybridVad:
     def __init__(self, settings):
         self.enabled = settings.hybrid_vad and settings.audio_mode != "Low CPU"
         pause = max(250, min(1500, settings.voice_pause_ms))
-        # Trigger end-of-turn crisply once the user finishes speaking.
-        silence = max(200, pause - 120) if pause <= 500 and settings.audio_mode != "Noisy Room" else pause
-        self.required = silence * 16
+        # This is the same minimum silence the settings UI sends to Gemini.
+        self.required = pause * 16
         self.reset()
 
     def reset(self):
@@ -104,7 +103,9 @@ class HybridVad:
         if cleaner.prob >= .32 and cleaner.active:
             self.voiced += samples
             self.quiet = 0
-        elif cleaner.prob >= .16:
+        elif cleaner.prob >= .16 or getattr(cleaner, "soft_speech", False):
+            # A weak voice may extend an established turn. Hangover by itself
+            # must not keep the stream open, nor should noise start a new turn.
             self.quiet = 0
         else:
             self.quiet += samples

@@ -1,48 +1,7 @@
-Desktop AI Pet • Realtime voice update
+Desktop AI Pet 4.0.1
 
-Automated test target
-Python 3.11.18 on Linux x86-64, clean environment from requirements.txt plus pytest.
-PySide6 offscreen, real WebRTC and Silero VAD engines, simulated audio devices and Gemini responses.
-Run python -m pytest -q -rs --tb=short tests from this directory.
-Windows x64 / Python 3.11 binary dependency resolution was checked separately.
-
-Default settings checks
-- Fresh profiles, earlier profile migration and manual overrides after restart.
-- Wizard and settings checkboxes, default Gemini Live playback input and adaptive noise tracking.
-
-Realtime voice checks
-- Preload isolation, failure recovery, changing audio profiles, default server pause, hybrid end markers, server-only retry, model selection and playback after interruption.
-- A simulated scheduler stall with ten 20 ms packets must preserve all ten. Bursts beyond the bounded queue keep the newest twelve. This cannot prevent all audio losses on overloaded systems.
-- In two paced synthetic speech trials the app signalled speech end about 400 ms after the last locally detected speech. Automatic Gemini VAD stayed configured at 500 ms. Cloud acceptance and reply time were not measured.
-
-Local comparison with the previous Full Duplex build
-Nine simulated Live sessions per build on the same Linux host. Real local DSP and SDK types, 20 ms PCM blocks, mock Gemini client and simulated PortAudio streams. The new build finished preloading before each timed start. No time spent preloading is included. Machine load varied.
-- Median repeat start to simulated input open, excluding the first run in each process, was 179.2 ms before and 7.8 ms after (eight sessions each).
-- Median simulated input open to first outgoing audio was 23.6 ms before and 25.6 ms after (nine sessions each).
-- Median first packet to speaker write with a 20 ms gap before packet two was 26.6 ms before and 5.7 ms after. For a single 20 ms packet this was 42.4 ms before and 5.3 ms after. Three trials per playback pattern.
-- Two capture blocks dropped in one baseline run. None dropped in the final nine sessions. Early development trials also showed drops under scheduling stalls.
-These are local component timings. They exclude actual device buffers, cloud connection, inference and network delays. Do not add them up to predict live reply times. Use Check-Voice-Delay.bat on the target Windows machine.
-
-Additional simulated audio checks from the underlying Mic Pro build
-- 3.9 s of synthetic English speech after 0, 12, 16 and 30 s silence. Continuous fallback read through the end of the input in all four cases.
-- 6.4 s synthetic white noise at 180 RMS. Local detector marked 0 of 320 frames active in Auto, Quiet Room, Noisy Room and Headphones. These counts are local activity flags, not cloud transcription accuracy.
-- Speech playback with three delayed reflections. No local interruption in the echo-only simulation. Introducing overlapping near-end speech triggered the local interruption logic.
-- Native input simulation included mono and stereo, 44.1 and 48 kHz conversion. Automated playback checks cover normal, guarded interruption and full duplex modes.
-
-Limits
-No physical Windows machine, Bluetooth routing, room acoustics, paid Gemini request, real voice recognition accuracy, system-wide hotkey or network response-time measurement was used to establish these results. No API key or Python virtual environment is bundled. Results on other devices can differ. See TEST-NOTES.txt for the Windows checklist.
-
-Fast startup and low data update
-- Linux offscreen startup from before importing src.main until the pet was visible after processing GUI events. Three fresh Python processes per build with temporary profiles, no onboarding, networking, reminder service or preloading during measurement. Previous median 6.935 s, updated median 1.938 s. Actual Windows sign-in, startup scheduling and hardware were not measured.
-- Local paced transfer simulation for 3.9 seconds of synthetic speech. WAV payload 124844 bytes, MP3 payload 16209 bytes, 87% smaller. After Base64 encoding, simulated 128 / 256 / 512 kbps upload times were 10.4 / 5.2 / 2.6 seconds for WAV and 1.35 / 0.68 / 0.34 seconds for MP3. These compare two turn-based uploads. Live uses streaming. No network requests, headers, congestion, inference or reply playback included.
-- Low data mode uses the existing fallback setting. Real recognition on compressed speech, Windows startup, packet loss and live cloud performance still need hardware testing.
-
-Hybrid update
-- Tests use one simulated microphone during inference and speech. A new utterance cancels the old turn locally. Queued text, compressed uploads, early audio playback and partial reply failures have automated checks.
-- Synthetic 3.9 s speech produced 8217, 12213 and 16209 MP3 bytes at 16, 24 and 32 kbps before Base64. Synthetic English speech was also transcribed twice with a local multilingual Whisper Tiny CPU model. Warm transcription took 2.66 to 5.02 seconds in this environment. No Hindi accuracy or device latency claim is implied.
-- Streaming tests use mock Gemini and Edge responses and real MP3 encoding and decoding. Windows SAPI, hardware echo, physical microphone and actual cloud first audio latency still need on-device verification. Local interruptions suppress old answers. A remote request already in flight may still finish.
-
-Multilingual update
-- Synthetic tests cover Hindi, English and Hinglish request text, explicit switches, an interrupted Live turn, late chunks, repeated prefixes, previews, stale results, text-only input and partial recognition. Gemini and Edge API responses in automated tests are mocks. The chat widget is real PySide6 running offscreen.
-- Separate CPU check with eight short eSpeak NG clips at 16 kHz (two English, two Hindi and four mixed or containing English loanwords). Tested real multilingual Whisper Base and Small. Without imposing a runtime deadline the confidence guard accepted one English clip on Base, both English clips on Small and none of the six Hindi or mixed clips on either model. All accepted English outputs matched the phrases. Rejected clips selected the fallback path, no actual cloud requests were made. Synthetic voices do not measure recognition accuracy for a human speaker.
-- To limit the wait on slower PCs, final local recognition has a two second budget. If the worker is busy, times out or the transcript is uncertain, the compressed audio goes to Gemini. At the CPU speeds observed here even accepted test results can miss this deadline. Local recognition is optional. No guarantee of word or script accuracy.
+Run python -m pytest -q -rs tests in the Python 3.11 environment for reproducible checks.
+Voice regressions cover endpoint timing, quiet speech, microphone selection, cold startup, UI state, privacy, buffered audio and one-turn closure.
+Legacy-only suites for retired Auto/Low Data and fallback voice engines are intentionally skipped.
+Tests use local processors and simulated Gemini calls. They cannot prove recognition accuracy, real API quota or performance on all devices.
+See TEST-NOTES.txt for the manual Windows checklist.

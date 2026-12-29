@@ -87,6 +87,8 @@ def screen(monkeypatch):
 
 
 def test_highlight_and_screen_vision_refuse_a_blocked_background_window(screen, monkeypatch):
+    # Both halves of this test use controlled window lists.
+    monkeypatch.setattr(privacy, "windows", lambda: [])
     points = [(10, 10), (200, 10)]
     assert screen.capture_direct_screen(points, "whatsapp").full_jpeg
     assert screen.capture_live_frame("whatsapp")

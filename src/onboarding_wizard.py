@@ -249,7 +249,7 @@ class OnboardingWizard(QDialog):
         self.mic_combo = QComboBox(card)
         self.mic_combo.addItem("Windows Default", "")
         try:
-            for _, dev_name in aq.devices():
+            for _, dev_name in aq.input_choices():
                 self.mic_combo.addItem(dev_name, dev_name)
         except Exception:
             pass
@@ -436,7 +436,7 @@ class OnboardingWizard(QDialog):
             language=self.language_combo.currentText(),
             pet_size=self.size_spin.value(),
             mic_name=self.mic_combo.currentData() or "",
-            mic_floor=self._settings.mic_floor if (self.mic_combo.currentData() or "") == self._settings.mic_name else 55,
+            mic_floor=self._settings.mic_floor if (self.mic_combo.currentData() or "") == self._settings.mic_name else 25,
             full_duplex=self.duplex_check.isChecked() and self.duplex_check.isEnabled(),
             audio_mode=self.room_combo.currentText(),
             speaker_eq=self.eq_combo.currentText(),

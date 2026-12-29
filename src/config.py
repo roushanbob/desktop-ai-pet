@@ -23,7 +23,7 @@ VOICE_CONTROLS_VERSION = 5
 DEFAULT_LIVE_MODELS = [
     "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-2.5-flash-native-audio-preview-09-2025",
-    "gemini-2.0-flash-live-001",
+    "gemini-3.1-flash-live-preview",
 ]
 
 DEFAULT_TEXT_MODELS = [
@@ -110,6 +110,7 @@ class AppSettings:
     barge_in_enabled: bool = True
     full_duplex: bool = True
     voice_one_turn: bool = False
+    highlight_followup_mic: bool = False
     voice_pause_ms: int = 320
     hybrid_vad: bool = True
     voice_controls_version: int = VOICE_CONTROLS_VERSION
@@ -219,24 +220,14 @@ def _read_settings(path: Path) -> Optional[AppSettings]:
         raw = json.loads(path.read_text(encoding="utf-8"))
         valid_fields = set(AppSettings.__dataclass_fields__.keys())
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
-        # Upgrade the old defaults once. Normal settings saves and shutdown
-        # persist the version, so later manual changes (including OFF) stick.
-        defaults = AppSettings()
+        # Missing keys inherit defaults. Old profiles cannot tell a custom
+        # pause, device mode or privacy preference from a historical default.
         version = raw.get("voice_controls_version", 0)
-        if type(version) is not int:
-            version = 0
-        if version < 2:
-            filtered.update(voice_one_turn=False, live_idle_timeout_seconds=0)
-        if version < 3:
-            filtered.update(barge_in_enabled=defaults.barge_in_enabled,
-                            full_duplex=defaults.full_duplex,
-                            prefer_fallback_voice=False)
-            if filtered.get("audio_mode") == "Low CPU":
-                filtered["audio_mode"] = defaults.audio_mode
-        if version < VOICE_CONTROLS_VERSION:
-            if filtered.get("voice_pause_ms") in (500, 650, 800):
-                filtered["voice_pause_ms"] = defaults.voice_pause_ms
+        if type(version) is not int or version < VOICE_CONTROLS_VERSION:
             filtered["voice_controls_version"] = VOICE_CONTROLS_VERSION
+            if type(version) is not int or version < 3:
+                filtered["prefer_fallback_voice"] = False
+        defaults = AppSettings()
         if not isinstance(filtered.get("memory_notes", ""), str):
             filtered["memory_notes"] = ""
         filtered["memory_enabled"] = filtered.get("memory_enabled") is True

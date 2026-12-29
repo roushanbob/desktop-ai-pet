@@ -306,6 +306,10 @@ class SettingsDialog(QDialog):
         m_lay.addWidget(m_title)
         m_lay.addWidget(m_hint)
         m_lay.addLayout(m_form)
+        self.followup = QCheckBox("Open mic after highlighting when voice is off")
+        self.followup.setChecked(settings.highlight_followup_mic)
+        self.followup.setToolTip("Off by default. Explain highlights by voice without opening the microphone.")
+        m_lay.addWidget(self.followup)
         sc_layout.addWidget(mouse_card)
 
         sc_footer = QHBoxLayout()
@@ -496,6 +500,7 @@ class SettingsDialog(QDialog):
             shortcut_highlight=self.shortcut_highlight.value,
             shortcut_privacy_lock=self.shortcut_lock.value,
             underline_drag_trigger=self.underline_trigger.currentText(),
+            highlight_followup_mic=self.followup.isChecked(),
             voice_one_turn=self.one_turn.isChecked(),
             barge_in_enabled=self.barge.isChecked(),
             auto_voice_data=False,
@@ -514,9 +519,7 @@ class SettingsDialog(QDialog):
 
 
 class Bridge(QObject):
-    chunk = Signal(str)
-    done = Signal(str)
-    error = Signal(str)
+    text_event = Signal(int, str, str)
     action_fx = Signal(str)
 
 
@@ -531,6 +534,8 @@ class DesktopPetApp(QObject):
         self.busy = False
         self._voice_requested = False
         self._settings_open = False
+        self._live_state = "idle"
+        self._voice_error = ""
 
         # Core local brain, memory, tools, network monitor, and proactive reminder engine
         self.brain_db = BrainDB()
@@ -559,16 +564,14 @@ class DesktopPetApp(QObject):
         )
 
         self.bridge = Bridge()
-        self.bridge.chunk.connect(self._chat.append_assistant_chunk)
-        self.bridge.done.connect(self.finished)
-        self.bridge.error.connect(self.error)
+        self._text_epoch = 0
+        self.bridge.text_event.connect(self._handle_text_event)
         self.bridge.action_fx.connect(lambda fx: self._pet.play_action_fx(fx, 2600))
         self.tool_executor.on_executed = self._on_tool_executed
         self._chat.send_text_requested.connect(self.send)
         self._chat.settings_requested.connect(self.open_settings)
         self._chat.voice_toggle_requested.connect(self.toggle_voice)
-        self._chat.clear_history_requested.connect(self.text.clear_history)
-        self._chat.clear_history_requested.connect(self.live.clear_history)
+        self._chat.clear_history_requested.connect(self.clear_chat)
         self._chat.highlight_requested.connect(self.trigger_direct_highlight)
         self._chat.screen_vision_toggled.connect(self._on_screen_vision_toggled)
         self._pet.left_clicked.connect(self.toggle_voice)
@@ -579,7 +582,8 @@ class DesktopPetApp(QObject):
         self.live.assistant_transcript.connect(self._chat.append_voice_answer)
         self.live.user_transcript.connect(self._chat.append_voice_chunk)
         self.live.turn_finished.connect(self._chat.finish_voice_turn)
-        self.live.error_occurred.connect(self.error)
+        self.live.error_occurred.connect(self.voice_error)
+        self.live.mic_level.connect(self._chat.set_mic_level)
         self.live.state_changed.connect(self.voice_state)
         self.live.status_message.connect(self.voice_status)
 
@@ -626,6 +630,28 @@ class DesktopPetApp(QObject):
             or os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
         )
 
+    def _cancel_highlights(self):
+        self.underline_monitor.cancel_pending()
+        self.direct_draw.cancel_pending()
+
+    def _handle_text_event(self, epoch, kind, text):
+        if epoch != self._text_epoch:
+            return
+        if kind == "chunk":
+            self._chat.append_assistant_chunk(text)
+        elif kind == "done":
+            self.finished(text)
+        else:
+            self.error(text)
+
+    def clear_chat(self):
+        self._text_epoch += 1
+        self._cancel_highlights()
+        self.live.clear_history()
+        self.text.clear_history()
+        if self.busy:
+            self.finished()
+
     def _apply_settings(self, new_settings) -> None:
         self.live.stop_session()
         if self._settings.effective_api_key() != new_settings.effective_api_key():
@@ -644,6 +670,8 @@ class DesktopPetApp(QObject):
         )
         for client in (self.text, self.live):
             client.update_settings(self._settings)
+        if not self._is_headless_test():
+            self.live.preload()
         self._pet.set_pet_size(self._settings.pet_size)
         self._pet.set_companion(self._settings.skin, companion.level(self._settings))
         self._chat.voice_language = self._settings.language
@@ -655,6 +683,7 @@ class DesktopPetApp(QObject):
         self.tray.show()
         self.register_shortcuts()
         if not self._is_headless_test():
+            self.live.preload()
             self.underline_monitor.configure(
                 trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
                 sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
@@ -715,17 +744,20 @@ class DesktopPetApp(QObject):
             self._pet.show_bubble('Set your Gemini API key in Settings first.')
             return
 
-        # Never open Chat Popup on underline: explain directly via voice and keep mic ON.
         self._pet.show()
-        self._voice_requested = True
 
         if self.live.is_active():
             self._pet.show_bubble('Explaining underlined area...')
             self.live.send_screen_bundle(bundle, prompt_hint=prompt)
             return
 
-        self._pet.show_bubble('Mic ON — explaining underlined area...')
-        self.live.start_session(initial_bundle=bundle, initial_prompt=prompt)
+        self._voice_requested = self._settings.highlight_followup_mic
+        self._voice_error = ""
+        if not self._voice_requested:
+            prompt = prompt.split(", then stay ready")[0] + "."
+        self.voice_status("Connecting voice…" if self._voice_requested else "Explaining highlight • mic OFF")
+        self.live.start_session(initial_bundle=bundle, initial_prompt=prompt,
+                                output_only=not self._voice_requested)
 
     def _play_futuristic_launch(self, on_done) -> None:
         from src.launch_animation import FuturisticLaunchOverlay
@@ -745,6 +777,7 @@ class DesktopPetApp(QObject):
             return
         from src.onboarding_wizard import OnboardingWizard
         self._settings_open = True
+        self._cancel_highlights()
         self.hotkeys.clear()
         self._voice_requested = False
         self.live.stop_session(wait=True)
@@ -811,6 +844,7 @@ class DesktopPetApp(QObject):
         if self._settings_open:
             return
         self._settings_open = True
+        self._cancel_highlights()
         self.hotkeys.clear()
         self._voice_requested = False
         self.live.stop_session(wait=True)
@@ -882,13 +916,16 @@ class DesktopPetApp(QObject):
         self.busy = True
         self._chat.set_busy(True)
         self._chat.begin_assistant_stream()
-        self._pet.set_core_state('thinking')
+        if self._live_state == "idle":
+            self._pet.set_core_state('thinking')
+        self._text_epoch += 1
+        epoch = self._text_epoch
         self.text.stream_reply(
             prompt=prompt,
             capture=capture,
-            on_chunk=self.bridge.chunk.emit,
-            on_done=self.bridge.done.emit,
-            on_error=self.bridge.error.emit,
+            on_chunk=lambda text: self.bridge.text_event.emit(epoch, "chunk", text),
+            on_done=lambda text="": self.bridge.text_event.emit(epoch, "done", text),
+            on_error=lambda text: self.bridge.text_event.emit(epoch, "error", text),
         )
 
     def reply(self, text):
@@ -900,22 +937,38 @@ class DesktopPetApp(QObject):
         self.busy = False
         self._chat.set_busy(False)
         self._chat.finish_assistant_stream()
-        self._pet.set_core_state('idle')
+        if self._live_state == "idle":
+            self._pet.set_core_state('idle')
 
     def error(self, message):
         self.finished()
         self._pet.play_action_fx('error', 2000)
         self._chat.append_system_note(message)
 
+    def voice_error(self, message):
+        self._voice_error = message
+        self._chat.append_system_note(message)
+        self._pet.play_action_fx('error', 2000)
+        self.voice_status(message)
+
     def voice_state(self, state):
-        self._pet.set_core_state(state)
-        self._chat.set_voice_active(state in ('listening', 'thinking', 'speaking'))
-        if state == 'idle':
+        if state in ("thinking", "connecting"):
+            self._voice_error = ""
+        self._live_state = state
+        sprite = {"silent": "listening", "speaking": "speaking",
+                  "listening": "listening", "idle": "thinking" if self.busy else "idle"}
+        self._pet.set_core_state(sprite.get(state, "thinking"))
+        self._chat.set_voice_state(state)
+        if state == "idle":
             self._chat.finish_voice_turn()
             self._voice_requested = False
-            self.voice_status('Mic OFF — click pet or press shortcut')
-        elif state == 'listening':
-            self.voice_status('Mic ON — listening...')
+            self.voice_status(self._voice_error or ('Privacy locked' if self._locked else 'Mic OFF — click pet or press shortcut'))
+        elif state == "listening":
+            self.voice_status("Mic ON — listening...")
+        elif state == "starting":
+            self.voice_status("Opening microphone…")
+        elif state == "stopping":
+            self.voice_status("Stopping voice…")
 
     def voice_status(self, message):
         self._pet.show_bubble(message)
@@ -926,8 +979,9 @@ class DesktopPetApp(QObject):
             return
         if self.live.is_active():
             self._voice_requested = False
+            self._cancel_highlights()
+            self.voice_state("stopping")
             self.live.stop_session()
-            self.voice_status('Stopping mic...')
             return
         if self._locked:
             self.voice_status('Mic locked — press Ctrl+Shift+P to unlock')
@@ -936,6 +990,7 @@ class DesktopPetApp(QObject):
             self.open_settings()
             return
         self._voice_requested = True
+        self._voice_error = ""
         self._pet.show()
         self.voice_status('Connecting voice...')
         self.live.start_session()
@@ -945,11 +1000,12 @@ class DesktopPetApp(QObject):
         self._settings.privacy_locked = self._locked
         if self._locked:
             self._voice_requested = False
+            self._voice_error = ""
             self.live.set_live_screen_enabled(False)
             self._chat.set_screen_vision(False)
             self.live.stop_session()
             self.text.cancel_images()
-            self.direct_draw.hide()
+            self._cancel_highlights()
         self.underline_monitor.configure(
             trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
             sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
@@ -962,13 +1018,14 @@ class DesktopPetApp(QObject):
 
     def shutdown(self):
         self._voice_requested = False
+        self._cancel_highlights()
         self.live.close_preload()
         self.hotkeys.close()
         self.underline_monitor.stop()
         self.direct_draw.hide()
         self.reminder_engine.stop()
         self.network.stop()
-        self.live.stop_session()
+        self.live.stop_session(wait=True)
         self._settings.pet_x, self._settings.pet_y = self._pet.x(), self._pet.y()
         save_settings(self._settings)
         self.brain_db.close()

@@ -14,7 +14,9 @@ def dependency_errors(lines):
         if requirement.marker and not requirement.marker.evaluate():
             continue
         try:
-            version = metadata.version(requirement.name)
+            # The Windows lock deliberately installs only the Qt essentials.
+            package = "PySide6-Essentials" if requirement.name.lower() == "pyside6" else requirement.name
+            version = metadata.version(package)
         except metadata.PackageNotFoundError:
             yield f"Missing {requirement.name}"
             continue

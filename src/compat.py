@@ -54,6 +54,10 @@ def explain(exc):
         return str(exc)
     if "selected microphone disconnected" in str(exc).lower():
         return "Selected microphone disconnected. Reconnect it or choose another in Mic & Audio."
+    if "audio device failed (microphone)" in str(exc).lower():
+        return "Cannot open microphone. Check input selection, Windows mic access and device availability."
+    if "audio device failed (speaker)" in str(exc).lower():
+        return "Cannot open speaker. Check the Windows default output device."
     return MESSAGES[failure(exc)]
 
 

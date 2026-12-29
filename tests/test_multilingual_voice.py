@@ -4,11 +4,8 @@ import threading
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, Mock
 import pytest
-
-import pytest
-pytest.skip("Legacy fallback/hybrid multilingual voice tests removed in v4.0.0", allow_module_level=True)
-from src import main, speech_text as st, voice_fallback as vf
-from src import hybrid_voice, audio_quality, gemini_live
+from src import main, speech_text as st
+from src import audio_quality, gemini_live
 from src.chat_popup import _MessageBubble
 from src.config import AppSettings
 from src.language_engine import detect_language, LanguageTracker
@@ -85,6 +82,7 @@ def test_clear_during_voice(pet):
 
 
 def test_actual_live_interrupt_moves_new_question_to_new_bubble(monkeypatch,pet):
+    from google.genai import types
     class Stream:
         def __init__(self,*a,**kwargs): pass
         def __enter__(self): return self
@@ -96,7 +94,7 @@ def test_actual_live_interrupt_moves_new_question_to_new_bubble(monkeypatch,pet)
     session=MagicMock()
     api.aio.__aenter__.return_value=api.aio
     api.aio.live.connect.return_value.__aenter__.return_value=session
-    monkeypatch.setattr(vf.compat,"client_for",lambda _:api)
+    monkeypatch.setattr(gemini_live.compat,"client_for",lambda _:api)
     async def receive():
         for item in [NS(input_transcription=NS(text="कितने ")),
                      NS(input_transcription=NS(text="बजे हैं?")),
@@ -113,108 +111,6 @@ def test_actual_live_interrupt_moves_new_question_to_new_bubble(monkeypatch,pet)
     assert history(pet)==[("user","कितने बजे हैं?"),("assistant","अभी"),
                           ("user","Stop now."),("assistant","OK.")]
     assert not pet.live._live_user_buf
-
-
-@pytest.mark.parametrize("parts,lang,expected,reply",[
-    (["आज का ","मौसम?"],"hindi","आज का मौसम?","धूप है।"),
-    (["What is ","my name?"],"english","What is my name?","I don't know."),
-    (["मेरा ","internet slow है"],"hinglish","mera internet slow hai","WiFi check karo."),
-])
-def test_low_data_real_stream_route(monkeypatch,pet,parts,lang,expected,reply):
-    from google.genai import types
-    client=MagicMock()
-    client.__enter__.return_value=client
-    monkeypatch.setattr(vf.compat,"client_for",lambda *_:client)
-    monkeypatch.setattr(vf.compat,"candidates",lambda *_:["mock"])
-    r=hybrid_voice.Reply(pet.fallback,hybrid_voice.RenderReference())
-    calls=[]
-    def stream(**kw):
-        calls.append(kw)
-        if len(calls)==1:
-            assert kw["contents"][0].parts[0].inline_data.mime_type=="audio/mp3"
-            assert not kw["config"].tools
-            for piece in parts:
-                yield NS(text=piece)
-                assert len(history(pet))==1
-                assert r.lines.empty()
-        else:
-            assert kw["contents"][0].parts[0].text==expected
-            assert all(p.inline_data is None for p in kw["contents"][0].parts)
-            assert st.turn_rule(lang, auto=True) in kw["config"].system_instruction
-            yield NS(candidates=[NS(content=types.Content(parts=[types.Part(text=reply)]))])
-    client.models.generate_content_stream.side_effect=stream
-    answer=r.worker._ask_gemini_flash_audio(vf.pcm16_to_wav_bytes(bytes(32000)),None,"")
-    pet.fallback.assistant_reply.emit(answer)
-    assert r.worker.reply_lang==lang
-    assert history(pet)==[("user",expected),("assistant",reply)]
-    assert len(calls)==2
-    assert r.lines.get_nowait()==reply
-
-
-def test_local_text_skips_cloud_asr_uses_one_turn_id(monkeypatch,pet):
-    client=MagicMock()
-    client.__enter__.return_value=client
-    monkeypatch.setattr(vf.compat,"client_for",lambda *_:client)
-    monkeypatch.setattr(vf.compat,"candidates",lambda *_:["mock"])
-    client.models.generate_content.return_value=NS(text="Yes.",function_calls=[])
-    for token in ("turn1","turn2"):
-        pet.fallback.user_transcript.emit(token,"Please")
-        pet.fallback.transcript_id=token
-        pet.fallback.transcript="Please repeat."
-        pet.fallback._ask_gemini_flash_audio(b"sample",None,"")
-        assert pet.fallback.transcript==""
-    client.models.generate_content_stream.assert_not_called()
-    assert history(pet)==[("user","Please repeat.")]*2
-
-
-def test_low_data_cancellation_does_not_run_tools_or_speak(monkeypatch):
-    m=vf.FallbackVoiceManager(AppSettings(api_key="dummy"))
-    client=MagicMock()
-    client.__enter__.return_value=client
-    monkeypatch.setattr(vf.compat,"client_for",lambda *_:client)
-    monkeypatch.setattr(vf.compat,"candidates",lambda *_:["mock"])
-    def stream(**kwargs):
-        yield NS(text="पहला")
-        m.stop()
-        yield NS(text=" दूसरा")
-    client.models.generate_content_stream.side_effect=stream
-    m.transcript_sink=Mock()
-    with pytest.raises(InterruptedError):
-        m._ask_gemini_flash_audio(vf.pcm16_to_wav_bytes(bytes(32000)),None,"")
-    assert m.transcript_sink.call_count==1
-    client.models.generate_content.assert_not_called()
-
-
-def test_truncated_asr_never_routes_a_partial_command(monkeypatch):
-    m=vf.FallbackVoiceManager(AppSettings(api_key="dummy"))
-    client=MagicMock()
-    client.__enter__.return_value=client
-    monkeypatch.setattr(vf.compat,"client_for",lambda *_:client)
-    monkeypatch.setattr(vf.compat,"candidates",lambda *_:["mock"])
-    client.models.generate_content_stream.return_value=[
-        NS(text="Turn off",candidates=[NS(finish_reason="MAX_TOKENS")])]
-    with pytest.raises(ValueError,match="unclear"):
-        m._ask_gemini_flash_audio(vf.pcm16_to_wav_bytes(bytes(32000)),None,"")
-    client.models.generate_content.assert_not_called()
-
-
-def test_low_data_switches_languages_in_one_session(monkeypatch,pet):
-    client=MagicMock()
-    client.__enter__.return_value=client
-    monkeypatch.setattr(vf.compat,"client_for",lambda *_:client)
-    monkeypatch.setattr(vf.compat,"candidates",lambda *_:["mock"])
-    m=pet.fallback
-    for text,expected,voice in [("आज क्या दिन है?","hindi","hi-IN"),
-                                ("What day is it?","english","en-IN"),
-                                ("Aaj kya day hai?","hinglish","hi-IN")]:
-        client.models.generate_content_stream.return_value=[NS(text=text)]
-        client.models.generate_content.return_value=NS(text="OK",function_calls=[])
-        m._ask_gemini_flash_audio(vf.pcm16_to_wav_bytes(bytes(32000)),None,"")
-        assert m.reply_lang==expected
-        assert vf._pick_edge_voice("Auto",m.reply_lang).startswith(voice)
-    assert len(history(pet))==3
-
-
 
 
 def test_keep_deliberate_repetitions_and_split_words():

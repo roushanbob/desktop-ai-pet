@@ -7,10 +7,10 @@ from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
-pytest.skip("Legacy hybrid/fallback voice backend removed in v4.0.0", allow_module_level=True)
+
 from scipy import signal
 
-from src import compat, hybrid_voice as hv, speech_text as st, voice_fallback as vf
+from src import compat, speech_text as st
 from src.audio_quality import Cleaner, rms
 from src.config import AppSettings
 from src.gemini_live import GeminiLiveManager
@@ -110,36 +110,3 @@ def test_background_memory_request_is_not_sent_after_every_turn(tmp_path):
         engine.record_turn("user", text, trigger_extract=False)
         engine.extract_when_due()
     assert engine.schedule_background_extraction.call_count == 1
-
-
-def test_next_sentence_is_fetched_while_the_first_plays(monkeypatch):
-    fetched, order = [], []
-    second = threading.Event()
-    def synth(text, voice, stopped):
-        fetched.append(text)
-        if len(fetched) == 2:
-            second.set()
-        return iter(())
-    monkeypatch.setattr(hv, "synthesize", synth)
-    r = hv.Reply(vf.FallbackVoiceManager(AppSettings()), hv.RenderReference())
-    r.worker.upload_rate = lambda: 500
-    def edge(line, audio):
-        if not order:
-            assert second.wait(2), "second sentence waited for the first to finish"
-        order.append(line)
-    r.edge = edge
-    r.publish("First one. Second one. ")
-    r.lines.put(None)
-    r.speak()
-    assert order == ["First one.", "Second one."] and r.done.is_set()
-
-
-def test_cancel_ends_speech_threads(monkeypatch):
-    monkeypatch.setattr(hv, "synthesize", lambda *_: iter(()))
-    r = hv.Reply(vf.FallbackVoiceManager(AppSettings()), hv.RenderReference())
-    r.worker.upload_rate = lambda: 500
-    speaker = threading.Thread(target=r.speak)
-    speaker.start()
-    r.cancel()
-    speaker.join(2)
-    assert not speaker.is_alive() and r.done.is_set()

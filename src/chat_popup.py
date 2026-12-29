@@ -156,6 +156,8 @@ class ChatPopup(QWidget):
         self._include_screen = include_screen_default
         self._active_stream_bubble: Optional[_MessageBubble] = None
         self.voice_language = "Auto"
+        self._voice_state = "idle"
+        self._text_busy = False
         self._voice_user = self._voice_answer = None
         self._voice_input = self._voice_output = ""
         self._low_turn = self._low_bubble = None
@@ -370,6 +372,11 @@ class ChatPopup(QWidget):
         header.addWidget(close_btn)
 
         card_layout.addWidget(header_frame)
+        self._meter = QLabel()
+        self._meter.setStyleSheet("color:#9BC9CD; font-size:11px; padding:2px 14px;")
+        self._meter.setAccessibleName("Microphone signal and dropped packets")
+        self._meter.hide()
+        card_layout.addWidget(self._meter)
 
         # Body container
         body = QVBoxLayout()
@@ -490,26 +497,47 @@ class ChatPopup(QWidget):
         )
 
     def set_voice_active(self, active: bool) -> None:
-        if active:
-            self._voice_btn.setText("🎙 Live")
-            self._voice_btn.setObjectName("VoiceBtnActive")
-            self.set_status("Listening", "#34D399")
-        else:
-            self._voice_btn.setText("🎙 Voice")
-            self._voice_btn.setObjectName("VoiceBtn")
-            self.set_status("Ready", "#A5B4FC")
+        self.set_voice_state("listening" if active else "idle")
+
+    def set_voice_state(self, state: str) -> None:
+        self._voice_state = state
+        active = state != "idle"
+        self._voice_btn.setText("🎙 Stop" if active else "🎙 Voice")
+        self._voice_btn.setObjectName("VoiceBtnActive" if active else "VoiceBtn")
+        if state not in ("speaking", "listening", "silent", "uploading"):
+            self._meter.hide()
+        self._refresh_status()
         self._voice_btn.style().unpolish(self._voice_btn)
         self._voice_btn.style().polish(self._voice_btn)
 
+    def set_mic_level(self, raw, processed, drops):
+        if self._voice_state not in ("listening", "speaking", "uploading", "silent"):
+            return
+        self._meter.setText(f"Input {raw} dBFS    Filtered {processed} dBFS    Drops {drops}")
+        self._meter.show()
+
+    def _refresh_status(self):
+        state = self._voice_state
+        labels = {
+            "idle": "Thinking" if self._text_busy else "Ready",
+            "thinking": "Connecting", "connecting": "Connecting",
+            "starting": "Opening mic", "listening": "Listening",
+            "silent": "No input", "recovering": "Reopening mic",
+            "speaking": "Speaking", "uploading": "Sending image",
+            "output": "Mic off", "stopping": "Stopping",
+        }
+        color = "#34D399" if state == "listening" else "#A5B4FC"
+        if state in ("silent", "recovering", "starting", "connecting", "stopping"):
+            color = "#FBBF24"
+        self.set_status(labels.get(state, "Working"), color)
+
     def set_busy(self, busy: bool) -> None:
+        self._text_busy = busy
         for button in self.findChildren(QPushButton, "QuickBtn"):
             button.setEnabled(not busy)
         self._send_btn.setEnabled(not busy)
         self._input.setEnabled(not busy)
-        if busy:
-            self.set_status("Thinking", "#FBBF24")
-        else:
-            self.set_status("Ready", "#A5B4FC")
+        self._refresh_status()
 
     def anchor_next_to(self, pet_rect: QRect) -> None:
         screen = QGuiApplication.screenAt(pet_rect.center()) or QGuiApplication.primaryScreen()

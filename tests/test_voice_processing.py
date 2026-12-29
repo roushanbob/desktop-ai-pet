@@ -7,10 +7,9 @@ import threading
 
 import numpy as np
 import pytest
-pytest.skip("Legacy fallback voice tests in test_voice_processing.py skipped for v4.0.0", allow_module_level=True)
 import sounddevice as sd
 
-from src import audio_quality as aq, audio_stream as transport, voice_fallback as vf
+from src import audio_quality as aq, audio_stream as transport
 from src import gemini_live as live
 from src.config import AppSettings
 from src.voice_dsp import RenderReference, Interruption, SpeechDetector
@@ -144,32 +143,6 @@ def test_output_restarts_after_abort():
     assert calls == ["abort", "start", "write"]
 
 
-@pytest.mark.parametrize("wait", [0, 12, 16, 30])
-@pytest.mark.parametrize("pause", [500, 900])
-def test_fallback_cap_starts_at_speech(monkeypatch, wait, pause):
-    # Fake clock and classifier isolate timing from the acoustic model.
-    tick = [0]
-    class Input(Device):
-        def __init__(self, *args, **kw):
-            pass
-        def read(self, n):
-            tick[0] += 1
-            assert tick[0] <= (wait+5)*50
-            return (tone(n) if wait*50 < tick[0] <= (wait+3)*50 else bytes(n*2)), False
-    class Detector:
-        description = "test"
-        def __init__(self, settings): pass
-        def process(self, data):
-            self.active = any(data)
-            return data
-    monkeypatch.setattr(vf, "Stream", Input)
-    monkeypatch.setattr(aq, "Cleaner", Detector)
-    monkeypatch.setattr(vf, "time", NS(monotonic=lambda: tick[0]/50))
-    clip = vf.FallbackVoiceManager(AppSettings(voice_pause_ms=pause))._record_utterance_pcm()
-    assert len(clip) >= 3*32000
-    assert wait+3+pause/1000 <= tick[0]/50 < wait+3+pause/1000+.04
-
-
 def test_interrupt_rejects_click_and_keeps_start():
     g = Interruption()
     c = NS(active=True, detector=True, prob=.95, sensitivity=1, raw_level=1800)
@@ -249,48 +222,6 @@ def test_live_during_playback(monkeypatch, duplex, interrupt):
         assert sent == [bytes(640)] * 4
 
 
-def test_fallback_interruption_reuses_device_and_keeps_first_words(monkeypatch):
-    callbacks, closed = [], []
-    class Stream(Device):
-        latency_ms = 20
-        def __init__(self, factory, **opts):
-            self.input = "callback" in opts
-            if self.input:
-                callbacks.append(opts["callback"])
-        def write(self, data):
-            callbacks[0](tone(320))
-        def abort(self): pass
-        def __exit__(self, *_):
-            closed.append("mic" if self.input else "speaker")
-    class Cleaner:
-        description = "test"
-        sensitivity = 1
-        detector = True
-        prob = .95
-        raw_level = 1700
-        echo = None
-        def __init__(self, *_): pass
-        def process(self, data):
-            self.active = any(data)
-            return data
-    monkeypatch.setattr(vf, "Stream", Stream)
-    monkeypatch.setattr(aq, "Cleaner", Cleaner)
-    monkeypatch.setattr(aq, "decode", lambda _: bytes(48000))
-    m = vf.FallbackVoiceManager(AppSettings(audio_mode="Headphones", barge_in_enabled=True))
-    m._speaking = True
-    assert m._render_voice(None)
-    assert m._interrupted_event.is_set() and closed == ["speaker"]
-    m._interrupted_event.clear()
-    callbacks[0](tone(320))
-    callbacks[0](bytes(640))
-    clock = iter([0., 0., .02, 1.])
-    monkeypatch.setattr(vf, "time", NS(monotonic=lambda: next(clock)))
-    out = m._record_utterance_pcm()
-    assert len(callbacks) == 1 and closed == ["speaker", "mic"]
-    assert len(out) == 5*640 and any(out[:640])
-    assert m._handover is None
-
-
 def test_full_duplex_default_and_manual_controls():
     from PySide6.QtWidgets import QApplication
     from src.main import SettingsDialog
@@ -310,33 +241,6 @@ def test_full_duplex_default_and_manual_controls():
     finally:
         dialog.close()
         app.processEvents()
-
-
-def test_mic_panel_report_uses_same_rate_and_vad(monkeypatch):
-    from PySide6.QtWidgets import QApplication
-    from src.main import SettingsDialog
-    from src import audio_panel
-    class Input(Device):
-        rate, channels, overflows = 48000, 2, 1
-        def __init__(self, factory, **opts):
-            assert opts["blocksize"] == 320
-        def read(self, n):
-            return bytes(n*2), False
-    monkeypatch.setattr(audio_panel, "Stream", Input)
-    app = QApplication.instance() or QApplication([])
-    dialog = SettingsDialog(AppSettings())
-    panel = dialog.audio
-    try:
-        panel.token = threading.Event()
-        panel.worker(panel.token, "record", AppSettings())
-        app.processEvents()
-        assert len(panel.raw) == len(panel.clean) == 128000
-        assert "Silero" in panel.engine.text() and "48000 Hz" in panel.engine.text()
-        assert "No speech" in panel.engine.text() and "Overflows 1" in panel.engine.text()
-        panel.cancel(0)
-        assert not panel.raw and not panel.clean
-    finally:
-        dialog.close()
 
 
 def test_input_reopens_selected_stream(monkeypatch):

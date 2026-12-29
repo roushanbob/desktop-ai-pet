@@ -1,6 +1,7 @@
 """Clean, lightweight Microphone & Audio settings panel."""
 from PySide6.QtWidgets import (
     QComboBox,
+    QCheckBox,
     QFormLayout,
     QLabel,
     QScrollArea,
@@ -22,7 +23,7 @@ class AudioPanel(QScrollArea):
         col = QVBoxLayout(page)
         col.setContentsMargins(20, 16, 20, 16)
         col.setSpacing(12)
-        col.addWidget(dlg._label("Mic && Audio", "PageTitle"))
+        col.addWidget(dlg._label("Mic & Audio", "PageTitle"))
 
         form = QFormLayout()
         form.setSpacing(10)
@@ -48,7 +49,7 @@ class AudioPanel(QScrollArea):
         self.device.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.device.setMinimumContentsLength(18)
         try:
-            for _, name in aq.devices():
+            for _, name in aq.input_choices():
                 self.device.addItem(name, name)
         except Exception:
             pass
@@ -74,8 +75,27 @@ class AudioPanel(QScrollArea):
             "Pet volume", 10, 150, s.voice_volume, {100: "Normal • 100% (recommended)"}
         )
 
+        self.duplex = QCheckBox("Send mic audio during replies (full duplex)")
+        self.duplex.setChecked(s.full_duplex)
+        self.hybrid = QCheckBox("Use local speech-end detection with Gemini")
+        self.hybrid.setChecked(s.hybrid_vad)
+        form.addRow(self.duplex)
+        form.addRow(self.hybrid)
+
+        def sync_mode(*_):
+            supported = self.mode.currentText() != "Low CPU"
+            self.hybrid.setEnabled(supported)
+            self.duplex.setEnabled(supported and dlg.barge.isChecked())
+            if not self.duplex.isEnabled():
+                self.duplex.setChecked(False)
+
+        self.mode.currentTextChanged.connect(sync_mode)
+        dlg.barge.toggled.connect(sync_mode)
+        sync_mode()
         hint = QLabel(
-            "Soft/quiet speech boost and adaptive noise floor are automatic. "
+            "With interrupt on and full duplex off, confirmed interruptions still send buffered speech. "
+            "Low CPU disables local speech-end detection and speaker interruption. "
+            "Soft speech boost and adaptive noise floor are automatic. "
             "Use 'Ultra (Soft Voice) • 180%' if you speak very softly, or 'Low CPU' on older PCs."
         )
         hint.setWordWrap(True)
@@ -87,13 +107,13 @@ class AudioPanel(QScrollArea):
         barge_on = bool(self.dlg.barge.isChecked())
         mode = self.mode.currentText()
         return dict(
-            hybrid_vad=mode != "Low CPU",
-            full_duplex=barge_on and mode != "Low CPU",
+            hybrid_vad=self.hybrid.isChecked(),
+            full_duplex=barge_on and self.duplex.isChecked() and mode != "Low CPU",
             mic_name=self.device.currentData() or "",
-            mic_floor=25,
+            mic_floor=self.s.mic_floor if (self.device.currentData() or "") == self.s.mic_name else 25,
             audio_mode=mode,
             mic_sensitivity=self.sensitivity.value(),
-            voice_speed=100,
+            voice_speed=self.s.voice_speed,
             voice_volume=self.volume.value(),
-            speaker_eq="Clear",
+            speaker_eq=self.s.speaker_eq,
         )

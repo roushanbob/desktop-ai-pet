@@ -1,22 +1,11 @@
-WINDOWS AUDIO CHECKLIST
+Desktop AI Pet 4.0.1 | Windows verification
 
-1. Run Setup-and-Check.bat in a fresh folder. Tests must pass. Run Windows-Diagnostics.bat with your intended input and output devices connected.
-2. Open Mic & Audio. Test Auto using the laptop mic, then a headset or USB device. Calibrate with normal room noise and no speech. Record the same sentence. Check the report, original and cleaned audio, and save.
-3. Try "Kal subah saat baje mujhe yaad dilana" at normal and soft levels. Repeat with a fan and keyboard. Watch for cut-off words or unexpected replies.
-4. In continuous fallback mode leave the mic idle for 16 or 30 seconds before speaking. A short question should reach its end. One-turn mode has a separate 8-second waiting timeout.
-5. Check that voice interrupt and full duplex are on by default. Ask the pet to count slowly and say "Ruko, ab English mein bolo." Check it stops, hears the first word and plays the next answer. Switch full duplex off, save and reopen the app. Check the saved choice persists.
-6. Play the same reply without speaking and check for self-interruption. Test speaker volume and Bluetooth separately. Switch to headphones if the room is too reflective.
-7. Disconnect the chosen USB input. The app should retry or show a clear device error. Reconnect it or select another input explicitly. Restart the app if the Windows host device list has not refreshed.
-8. Check Ctrl+Shift+V, privacy lock, Settings and Quit. Confirm that the mic is released. Re-check the mic after switching the Bluetooth profile.
+Run Setup-and-Check.bat in a clean folder. Windows-Diagnostics.bat checks the selected formats without recording. Use only your own Gemini key when running Live. These manual checks send content to Gemini.
 
-9. Launch the app and confirm startup does not request an audio stream. After preload, start voice twice. Use Check-Voice-Delay.bat to compare at least three uninterrupted questions per setting. Compare Hybrid VAD on and off with a natural pause in the middle of the same sentence.
-10. Listen for gaps with both a stable connection and irregular packet arrivals. Interrupt a reply and check for stale syllables. Verify the next question still works.
-
-The local sample panel stays on device. Live voice and fallback Q&A use cloud services.
-
-Language checks on Windows
-Set Reply Language to Auto and open chat. Try these three questions consecutively in one Live session, then in manual Low data. Verify one You message per question. Verify numbers and names.
-- आज कौन सा दिन है?
-- Please tell me the time.
-- Kal meri meeting ke liye reminder kaise set karun?
-Check switching while the pet is speaking. Repeat with the optional model absent. Verify local preview text never appears as an extra question or an assistant answer. Check a Hindi voice pack if Windows cannot read Hindi. A short pause may need a longer End-of-Speech Pause in Settings.
+1. Confirm the mic starts off. Toggle voice and wait for Listening. Ask a normal question, a quiet question and a question containing a natural pause. Compare 320 and 800 ms.
+2. Watch input and filtered levels. Mute the device. A zero-valued stream should show No input after 2.5 seconds and clear on restored signal. A missing stream should reopen or show a device error.
+3. Test speaker and headphones separately. Compare duplex and interrupt settings. Reopen Settings after saving to check persistence.
+4. Stop mid-reply and verify device release. Repeat in one-turn mode. Try text chat during Live and confirm the indicator stays accurate.
+5. With voice off, highlight a non-sensitive test image. Verify the mic stays off. Test the explicit follow-up option separately.
+6. Test Ctrl+Shift+P and session stop while connecting. Test clear history mid-turn. Confirm old transcripts do not return.
+7. Disconnect a selected USB microphone and verify the app does not silently select a different label. Re-select devices if Windows changes their input numbers.

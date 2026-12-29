@@ -47,13 +47,20 @@ def test_gain_tracks_speech_without_overflow():
     assert aq.rms(aq.samples(raised))>2*aq.rms(aq.samples(quiet))
     assert max(abs(aq.samples(cleaner.process(tone(500,31500)))))<=29200
 
-def test_quiet_sustained_speech_is_not_missed():
+def test_quiet_sustained_speech_is_not_missed(monkeypatch):
+    # Control the input to the gain stage rather than counting nonempty bytes.
+    monkeypatch.setattr(aq, "WebRtc", lambda *_: SimpleNamespace(process=lambda data:data))
     cleaner=aq.Cleaner(AppSettings(audio_mode="Auto"))
     cleaner.detector=lambda x: .10
     cleaner.noise=45
-    quiet=tone(500,90)
-    active=[bool(cleaner.process(quiet)) for _ in range(15)]
+    quiet=tone(500,90,n=320)
+    active=[]
+    for _ in range(15):
+        out=cleaner.process(quiet)
+        active.append(cleaner.active)
     assert sum(active)>=10
+    assert aq.rms(aq.samples(out)) > aq.rms(aq.samples(quiet))
+
 
 def test_quiet_energy_click_does_not_start_recording():
     cleaner=aq.Cleaner(AppSettings(audio_mode="Auto"))

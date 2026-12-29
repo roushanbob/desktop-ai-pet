@@ -14,7 +14,7 @@ from src.config import AppSettings, load_settings, save_settings
 
 def test_previous_duplex_profile_keeps_manual_choices(tmp_path):
     path = tmp_path / "settings.json"
-    for previous, new in [(800, 320), (900, 900), (650, 320)]:
+    for previous, new in [(800, 800), (900, 900), (650, 650), (500, 500)]:
         path.write_text(json.dumps(dict(voice_controls_version=3, voice_pause_ms=previous,
                                         audio_mode="Low CPU", barge_in_enabled=False,
                                         full_duplex=False, prefer_fallback_voice=True)))
@@ -78,7 +78,7 @@ def push(vad, frames, score=0., detector=True):
 
 
 @pytest.mark.parametrize("mode,pause,expected", [
-    ("Auto", 500, 19), ("Headphones", 500, 19), ("Noisy Room", 500, 25),
+    ("Auto", 500, 25), ("Headphones", 500, 25), ("Noisy Room", 500, 25),
     ("Auto", 900, 45), ("Low CPU", 500, None)])
 def test_hybrid_endpoints(mode, pause, expected):
     s = AppSettings(audio_mode=mode, voice_pause_ms=pause)
@@ -216,7 +216,7 @@ def test_streaming_two_utterances_and_muted_tail(monkeypatch):
     async def run():
         await asyncio.wait_for(m._live_session_main("gemini-test"), 4)
     asyncio.run(run())
-    assert markers == [20, 60] and len(data) == 120
+    assert markers == [26, 66] and len(data) == 120
     assert not any(b"".join(data[80:]))
     assert s.last_live_model == "gemini-test"
 

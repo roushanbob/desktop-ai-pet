@@ -70,6 +70,7 @@ class DirectUnderlineMonitor(QObject):
         super().__init__(parent)
         self._trigger = trigger
         self._sound_enabled = sound_enabled
+        self._capture_epoch = 0
         self._locked = False
         self._blocked_apps = DEFAULT_BLOCK
         self._dragging = False
@@ -86,7 +87,7 @@ class DirectUnderlineMonitor(QObject):
         self._sound_enabled = sound_enabled
         self._locked = locked
         if self._locked or self._trigger == "Disabled":
-            self._cancel_drag()
+            self.cancel_pending()
 
     def start(self) -> None:
         if sys.platform == "win32" and not self._timer.isActive():
@@ -94,6 +95,10 @@ class DirectUnderlineMonitor(QObject):
 
     def stop(self) -> None:
         self._timer.stop()
+        self.cancel_pending()
+
+    def cancel_pending(self):
+        self._capture_epoch += 1
         self._cancel_drag()
 
     def _cancel_drag(self) -> None:
@@ -149,7 +154,7 @@ class DirectUnderlineMonitor(QObject):
                     dy = max(p[1] for p in pts) - min(p[1] for p in pts)
                     if math.hypot(dx, dy) >= DRAG_THRESHOLD_PX:
                         # Wait one frame so the hidden overlay never bleeds into the screenshot
-                        QTimer.singleShot(25, lambda p=pts: self._finalize_capture(p))
+                        QTimer.singleShot(25, lambda p=pts, epoch=self._capture_epoch: self._finalize_capture(p) if epoch == self._capture_epoch else None)
 
 
 class DirectDrawOverlay(QWidget):
@@ -162,6 +167,7 @@ class DirectDrawOverlay(QWidget):
         super().__init__(parent)
         self._sound_enabled = sound_enabled
         self._blocked_apps = DEFAULT_BLOCK
+        self._capture_epoch = 0
         self._logical_pts: List[QPoint] = []
         self._physical_pts: List[Tuple[int, int]] = []
         self._drawing = False
@@ -174,7 +180,13 @@ class DirectDrawOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setCursor(Qt.CursorShape.CrossCursor)
 
+    def cancel_pending(self):
+        self._capture_epoch += 1
+        self._drawing = False
+        self.hide()
+
     def launch(self, sound_enabled: bool = True, blocked_apps: str = DEFAULT_BLOCK) -> None:
+        self.cancel_pending()
         self._blocked_apps = blocked_apps
         self._sound_enabled = sound_enabled
         self._logical_pts.clear()
@@ -241,7 +253,7 @@ class DirectDrawOverlay(QWidget):
             dy = max(p[1] for p in pts) - min(p[1] for p in pts)
             if math.hypot(dx, dy) >= DRAG_THRESHOLD_PX:
                 # Wait one frame so the dark tint and pill never appear in the screenshot
-                QTimer.singleShot(25, lambda p=pts: self._finalize_capture(p))
+                QTimer.singleShot(25, lambda p=pts, epoch=self._capture_epoch: self._finalize_capture(p) if epoch == self._capture_epoch else None)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)

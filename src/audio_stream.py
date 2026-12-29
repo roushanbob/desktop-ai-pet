@@ -128,6 +128,7 @@ class Stream:
         else:
             formats = input_formats(self.settings)
         error = None
+        failures = []
         for device, rate, channels in formats:
             opts = dict(self.params, samplerate=rate, channels=channels)
             # Ask for the low-latency host buffer on the first attempt. Device
@@ -169,9 +170,15 @@ class Stream:
                 return self
             except Exception as exc:
                 attempt.close()
-                if error is None:
+                failures.append(f"{rate} Hz x{channels}: {exc}")
+                if error is None or isinstance(exc, ImportError):
                     error = exc
-        raise RuntimeError("Audio device cannot open supported formats: " + str(error)) from error
+        device_kind = "speaker" if self.playback else "microphone"
+        detail = " | ".join(dict.fromkeys(failures))
+        log.warning("Cannot open %s. Tried %s", device_kind, detail)
+        if isinstance(error, ImportError):
+            raise error
+        raise RuntimeError(f"Audio device failed ({device_kind}): {detail}") from error
 
     def __enter__(self):
         try:

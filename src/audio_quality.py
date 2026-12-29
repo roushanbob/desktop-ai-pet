@@ -14,11 +14,20 @@ def devices():
     return [(i, f"{d['name']} • {sd.query_hostapis(d['hostapi'])['name']}")
             for i,d in enumerate(sd.query_devices()) if d['max_input_channels']]
 
+def input_choices():
+    """Disambiguate identical labels without guessing which device was meant."""
+    from collections import Counter
+    items = devices()
+    counts = Counter(label for _, label in items)
+    return [(idx, label if counts[label] == 1 else f"{label} [input #{idx}]")
+            for idx, label in items]
+
+
 def microphone(settings):
     name = getattr(settings,"mic_name","")
     if not name:
         return None
-    for index, label in devices():
+    for index, label in input_choices():
         if name==label:
             return index
     raise RuntimeError("Selected microphone disconnected. Choose another in Audio Quality.")
@@ -83,6 +92,7 @@ class Cleaner:
         self.detector=None
         self.active=False
         self.raw_level=0.
+        self.soft_speech=False
         self.hang=0
         self.onset=0
         # Noisy Room asks for more certainty. Low CPU has its own energy check.
@@ -154,6 +164,8 @@ class Cleaner:
         self.onset = min(3200,self.onset+len(x)) if speech else 0
         if self.hang==0 and (self.detector is None or self.mode=="Noisy Room" or low_energy_speech):
             speech = self.onset >= (1280 if low_energy_speech else 640)
+        # Retain the actual voice decision separately from the hangover.
+        self.soft_speech = bool(speech and self.detector is not None and self.prob >= .04)
         if speech:
             self.hang=1920
         else:

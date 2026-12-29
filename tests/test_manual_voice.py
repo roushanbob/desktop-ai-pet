@@ -28,17 +28,17 @@ def test_profile_migrates_duplex_once(tmp_path):
     assert not restored.barge_in_enabled and not restored.full_duplex
 
 
-def test_previous_zip_upgrades_to_continuous_once(tmp_path):
+def test_previous_zip_preserves_explicit_one_turn(tmp_path):
     (tmp_path / 'settings.json').write_text(json.dumps({
         'voice_controls_version': 1, 'voice_one_turn': True,
         'live_idle_timeout_seconds': 45, 'voice_pause_ms': 900,
     }))
     settings = load_settings(tmp_path)
-    assert not settings.voice_one_turn and settings.live_idle_timeout_seconds == 0
+    assert settings.voice_one_turn and settings.live_idle_timeout_seconds == 45
     assert settings.voice_pause_ms == 900 and settings.voice_controls_version == 5
-    settings.voice_one_turn = True  # A later explicit choice still persists.
+    settings.voice_one_turn = False  # A later explicit choice still persists.
     save_settings(settings, tmp_path)
-    assert load_settings(tmp_path).voice_one_turn
+    assert not load_settings(tmp_path).voice_one_turn
 
 
 @pytest.mark.skip(reason="Legacy fallback voice backend removed in v4.0.0")
@@ -86,8 +86,7 @@ def test_bad_shortcuts(key):
         parse_shortcut(key)
 
 
-@pytest.mark.skip(reason="Legacy fallback voice backend removed in v4.0.0")
-def test_click_toggle_and_stale_fallback(monkeypatch):
+def test_click_toggle_and_privacy_lock(monkeypatch):
     monkeypatch.setattr(main, 'load_settings', lambda: AppSettings(api_key='test'))
     monkeypatch.setattr(main, 'save_settings', lambda *_: None)
     app = main.QApplication.instance() or main.QApplication([])
@@ -96,7 +95,8 @@ def test_click_toggle_and_stale_fallback(monkeypatch):
     owner.live.start_session = Mock()
     owner.live.stop_session = Mock()
     owner.live.is_active = Mock(return_value=False)
-    owner.fallback.start_turn = Mock()
+    owner.network.start = Mock()
+    owner.reminder_engine.start = Mock()
     try:
         owner.start()
         owner.live.start_session.assert_not_called()
@@ -107,8 +107,7 @@ def test_click_toggle_and_stale_fallback(monkeypatch):
         owner.live.is_active.return_value = True
         owner.toggle_voice()
         assert not owner._voice_requested
-        owner.start_fallback()  # A queued quota signal after OFF must not reopen mic.
-        owner.fallback.start_turn.assert_not_called()
+        owner.live.stop_session.assert_called_once()
         owner.live.is_active.return_value = False
         owner.toggle_lock()
         owner.toggle_voice()
@@ -128,6 +127,8 @@ def test_settings_audio_and_fast_vad(monkeypatch):
         assert dialog.pause.value() == 320
         dialog.audio.mode.setCurrentText('Low CPU')
         dialog.audio.mode.setCurrentText('Noisy Room')
+        assert not dialog.audio.duplex.isChecked()
+        dialog.audio.duplex.setChecked(True)
         dialog.pause.setValue(800)
         settings = dialog.build_updated_settings()
         assert settings.mic_name == 'USB microphone' and settings.hybrid_vad
@@ -141,6 +142,7 @@ def test_settings_audio_and_fast_vad(monkeypatch):
 
 @pytest.mark.parametrize('one_turn', [True, False])
 def test_live_reply_and_manual_stop_release_mic(monkeypatch, one_turn):
+    from google.genai import types  # exclude cold SDK import from the mock transport timer
     from src import gemini_live as live, audio_quality
     closed, written, sent = [], [], []
     callbacks = []
@@ -198,7 +200,8 @@ def test_live_reply_and_manual_stop_release_mic(monkeypatch, one_turn):
     assert sent and all(not any(item['audio'].data) for item in sent)
 
 
-def test_direct_highlight_auto_mic_no_chat_popup(monkeypatch):
+@pytest.mark.parametrize("followup",[False,True])
+def test_direct_highlight_explicit_mic_no_chat_popup(monkeypatch,followup):
     from src.screen_overlay import CaptureBundle
     monkeypatch.setattr(main, 'load_settings', lambda: AppSettings(api_key='test'))
     monkeypatch.setattr(main, 'save_settings', lambda *_: None)
@@ -206,6 +209,7 @@ def test_direct_highlight_auto_mic_no_chat_popup(monkeypatch):
     owner = main.DesktopPetApp(app)
     owner.register_shortcuts = Mock()
     owner.live.start_session = Mock()
+    owner._settings.highlight_followup_mic = followup
     owner.live.send_screen_bundle = Mock()
     owner.live.is_active = Mock(return_value=False)
     bundle = CaptureBundle(
@@ -214,10 +218,11 @@ def test_direct_highlight_auto_mic_no_chat_popup(monkeypatch):
     try:
         owner._on_direct_highlight(bundle)
         assert not owner._chat.isVisible(), 'Chat popup must stay closed on underline'
-        assert owner._voice_requested is True
+        assert owner._voice_requested is followup
         owner.live.start_session.assert_called_once()
         kwargs = owner.live.start_session.call_args.kwargs
         assert kwargs['initial_bundle'] is bundle
+        assert kwargs['output_only'] is (not followup)
         assert 'underlined' in kwargs['initial_prompt'].lower()
     finally:
         owner.shutdown()
@@ -262,6 +267,7 @@ def test_fallback_auto_explain_then_listens_for_followup(monkeypatch):
 
 
 def test_live_first_underline_atomic_and_live_screen_stream(monkeypatch):
+    from google.genai import types  # exclude cold SDK import from the mock transport timer
     from src import gemini_live as live, audio_quality
     from src.screen_overlay import CaptureBundle
 
@@ -338,10 +344,10 @@ def test_upgrade_previous_mic_pro_and_keep_later_choices(tmp_path):
         prefer_fallback_voice=True, audio_mode="Low CPU", mic_name="USB",
         mic_floor=87, voice_pause_ms=650, privacy_locked=True)))
     upgraded = load_settings(tmp_path)
-    assert upgraded.full_duplex and upgraded.barge_in_enabled
-    assert not upgraded.prefer_fallback_voice and upgraded.audio_mode == "Auto"
+    assert not upgraded.full_duplex and not upgraded.barge_in_enabled
+    assert not upgraded.prefer_fallback_voice and upgraded.audio_mode == "Low CPU"
     assert upgraded.mic_name == "USB" and upgraded.mic_floor == 87
-    assert upgraded.privacy_locked and upgraded.voice_pause_ms == 320
+    assert upgraded.privacy_locked and upgraded.voice_pause_ms == 650
     app = main.QApplication.instance() or main.QApplication([])
     dialog = main.SettingsDialog(upgraded)
     try:

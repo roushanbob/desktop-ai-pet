@@ -368,7 +368,7 @@ def capture_live_frame(
         if blocked_on_monitor(mon, blocked_apps):
             return None
         raw = sct.grab(mon)
-        if _is_blocked_window_title(_active_window_title(), blocked_apps):
+        if blocked_on_monitor(mon, blocked_apps):
             return None
         img = Image.frombytes("RGB", raw.size, raw.rgb)
 
