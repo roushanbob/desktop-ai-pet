@@ -6,6 +6,7 @@ from src.memory import context
 from src.capabilities import instructions
 from src.companion import personality
 from src.privacy import MODES, DEFAULT_BLOCK
+import base64
 import json
 import logging
 import os
@@ -21,15 +22,15 @@ BACKUP_NAME = "settings.bak"
 VOICE_CONTROLS_VERSION = 5
 
 DEFAULT_LIVE_MODELS = [
-    "gemini-2.5-flash-native-audio-preview-12-2025",
-    "gemini-2.5-flash-native-audio-preview-09-2025",
+    "gemini-3.8-live",
     "gemini-3.1-flash-live-preview",
+    "gemini-live-1",
 ]
 
 DEFAULT_TEXT_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
 ]
 
 DEFAULT_VOICES = [
@@ -53,7 +54,7 @@ LANGUAGE_OPTIONS = [
 class AppSettings:
     """User-configurable settings stored as JSON."""
 
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     pet_name: str = "Chotu"
     live_model: str = "Auto"
     last_live_model: str = ""
@@ -79,7 +80,8 @@ class AppSettings:
     auto_voice_data: bool = False
     include_screen_default: bool = False
     screen_mode: str = "Balanced"
-    review_before_sharing: bool = False
+    review_before_sharing: bool = True
+    review_highlights: bool = True
     auto_redact: bool = True
     blocked_apps: str = DEFAULT_BLOCK
     privacy_locked: bool = False
@@ -87,7 +89,7 @@ class AppSettings:
     pet_y: int = -1
     memory_enabled: bool = False
     auto_memory_enabled: bool = True
-    quick_controls_enabled: bool = True
+    quick_controls_enabled: bool = False
     memory_notes: str = ""
     skin: str = "Robo"
     personality: str = "Best Friend"
@@ -146,6 +148,17 @@ class AppSettings:
         lang_guide = prompt_instruction(active_lang, auto_mirror=(forced is None))
         clock_context = ClockService.format_prompt_context()
 
+        if self.quick_controls_enabled and not self.privacy_locked:
+            quick_control_guide = (
+                "You have ONLY 5 built-in quick controls via tools: Wi-Fi ON/OFF (control_wifi), Bluetooth ON/OFF (control_bluetooth), "
+                "screen brightness (control_brightness), system volume (control_volume), and playing videos/songs on YouTube (play_youtube). "
+                "Always call the matching tool before confirming any control or YouTube playback. "
+            )
+        elif self.privacy_locked:
+            quick_control_guide = "Privacy lock is currently active, so quick controls and screen sharing are disabled until unlocked. "
+        else:
+            quick_control_guide = "Quick controls (Wi-Fi, Bluetooth, brightness, volume, YouTube) are currently turned off in Settings. "
+
         return (
             f"You are {self.pet_name}, a smart, friendly, lightweight AI desktop companion pet "
             "floating on the user's Windows screen. "
@@ -155,8 +168,7 @@ class AppSettings:
             "If speech is unclear, ask one short clarification instead of inventing missing words. "
             "Ignore background TV, fan noise and your own speaker output. Start with the direct answer, "
             "skip repeated greetings and keep spoken replies to 1-3 useful sentences by default. "
-            "You have ONLY 5 built-in quick controls via tools: Wi-Fi ON/OFF (control_wifi), Bluetooth ON/OFF (control_bluetooth), screen brightness (control_brightness), system volume (control_volume), and playing videos/songs on YouTube (play_youtube). "
-            "Always call the matching tool before confirming any control or YouTube playback. "
+            f"{quick_control_guide}"
             "No other PC control, app launching, window control, dictation, or keyboard/mouse automation is available. "
             "You CAN also schedule, list, and cancel local voice reminders using set_reminder, list_reminders, and cancel_reminder, check the exact live time using get_current_time, and save durable user facts using save_user_fact. Always call the tool before confirming a reminder. "
             "When asked how to do something, explain without acting. Ask one question if unclear. "
@@ -211,6 +223,12 @@ def load_settings(custom_dir: Optional[Path] = None) -> AppSettings:
     if settings is None:
         logger.error("settings.json is damaged, using the backup copy")
         settings = _read_settings(path.with_name(BACKUP_NAME))
+    if settings is not None and getattr(settings, "_legacy_key", False):
+        # Re-save both old plaintext copies as soon as this profile is opened.
+        try:
+            save_settings(settings, custom_dir)
+        except OSError:
+            settings._key_warning = "Could not migrate the old key. Check profile folder access."
     return settings or AppSettings()
 
 
@@ -236,6 +254,8 @@ def _read_settings(path: Path) -> Optional[AppSettings]:
             filtered["screen_mode"] = "Privacy Mode"
         if not isinstance(filtered.get("blocked_apps", ""), str):
             filtered["blocked_apps"] = DEFAULT_BLOCK
+        if filtered.get("screen_mode", "Balanced") not in ("Balanced", "Full Screen"):
+            filtered["review_before_sharing"] = True
         filtered["auto_redact"] = filtered.get("auto_redact") is not False
         filtered["privacy_locked"] = filtered.get("privacy_locked", False) is not False
         for key in list(filtered):
@@ -249,7 +269,18 @@ def _read_settings(path: Path) -> Optional[AppSettings]:
             if key in map(str,range(24)) and isinstance(dates,list)
         }
 
-        return AppSettings(**filtered)
+        settings = AppSettings(**filtered)
+        if raw.get("api_key_dpapi"):
+            try:
+                import win32crypt
+                blob = base64.b64decode(raw["api_key_dpapi"], validate=True)
+                settings.api_key = win32crypt.CryptUnprotectData(blob, None, None, None, 1)[1].decode("utf-8")
+            except Exception:
+                settings.api_key = ""
+                settings._key_warning = "Cannot read this account's saved key. Re-enter it in Settings."
+        elif settings.api_key:
+            settings._legacy_key = True
+        return settings
     except Exception:
         return None
 
@@ -261,12 +292,31 @@ def save_settings(settings: AppSettings, custom_dir: Optional[Path] = None) -> P
     Keeping it identical means a key removed in Settings does not linger there.
     """
     path = get_settings_path(custom_dir)
-    text = json.dumps(asdict(settings), indent=2, ensure_ascii=False)
+    raw = asdict(settings)
+    raw["api_key"] = ""
+    if settings.api_key:
+        try:
+            import win32crypt
+            # Current user's Windows DPAPI. No machine-wide scope and no prompt.
+            blob = win32crypt.CryptProtectData(
+                settings.api_key.encode("utf-8"), "DesktopPetAI", None, None, None, 1
+            )
+            raw["api_key_dpapi"] = base64.b64encode(blob).decode("ascii")
+            settings._key_warning = ""
+        except Exception:
+            settings._key_warning = "Key protection unavailable. API key kept for this session only."
+            logger.warning(settings._key_warning)
+    text = json.dumps(raw, indent=2, ensure_ascii=False)
     _write_atomic(path, text)
     try:
         _write_atomic(path.with_name(BACKUP_NAME), text)
     except OSError as exc:
         logger.warning("Settings backup not written: %s", exc)
+        # A previous backup may hold a key the user has just removed.
+        try:
+            path.with_name(BACKUP_NAME).unlink(missing_ok=True)
+        except OSError:
+            settings._key_warning = "Cannot update the old settings backup. Check profile access."
     return path
 
 

@@ -12,7 +12,7 @@ smoke = sys.argv[1:] == ["--smoke-test"]
 def check():
     # Do not open an audio device, read settings or contact the cloud.
     import numpy as np
-    import av, sounddevice, win32gui, pythoncom, soxr, edge_tts
+    import av, sounddevice, win32gui, win32crypt, pythoncom, soxr, edge_tts
     from google import genai
     from PySide6.QtWidgets import QApplication
     from PySide6.QtGui import QImage

@@ -102,6 +102,11 @@ class GeminiTextClient:
     def update_settings(self, settings: AppSettings) -> None:
         self._settings = settings
 
+    def cancel_pending(self):
+        with self._lock:
+            self._current_stop.set()
+            self._image_stop.set()
+
     def cancel_images(self):
         self._image_stop.set()
 
@@ -223,6 +228,8 @@ class GeminiTextClient:
                         config = types.GenerateContentConfig(
                             **config_kwargs, thinking_config=compat.fast_thinking(model))
                         for _round in range(4):
+                            if stop.is_set():
+                                raise RuntimeError("Cancelled")
                             pending_calls = []
                             for chunk in client.models.generate_content_stream(
                                 model=model, contents=turn_contents, config=config
@@ -244,6 +251,8 @@ class GeminiTextClient:
                             turn_contents.append(types.Content(role="model", parts=model_parts))
                             resp_parts = []
                             for fc in pending_calls:
+                                if stop.is_set():
+                                    raise RuntimeError("Cancelled")
                                 result = self._tools.execute(fc.name, dict(fc.args or {}))
                                 resp_parts.append(
                                     types.Part.from_function_response(name=fc.name, response=result)
@@ -286,8 +295,13 @@ def _dbfs(pcm):
     return max(-96, round(10 * math.log10(max(power, 0.01) / 32768**2)))
 
 
+def use_full_duplex(settings):
+    """On speakers, confirm a local near-end interruption before sending speech."""
+    return settings.audio_mode == "Headphones" and settings.full_duplex and settings.barge_in_enabled
+
+
 class GeminiLiveManager(QObject):
-    """Real-time voice + vision WebSocket client with auto-model fallback, optional idle timeout, and Flash+TTS handoff."""
+    """Real-time voice and vision with model fallback and an optional idle timeout."""
 
     state_changed = Signal(str)
     mic_level = Signal(int, int, int)
@@ -312,6 +326,8 @@ class GeminiLiveManager(QObject):
         self._live_model_buf: List[str] = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
+        self._pending_restart = None
+        self._suppress_since = 0.0
         self._stop_event = threading.Event()
         self._session_lock = threading.RLock()
         self._restarting = False
@@ -350,6 +366,7 @@ class GeminiLiveManager(QObject):
         """Invalidate the old turn before removing persistent history."""
         with self._session_lock:
             self._cleared = True
+            self._pending_restart = None
             self._history_epoch += 1
             self._resumption_handle = None
             self._live_user_buf.clear()
@@ -456,14 +473,15 @@ class GeminiLiveManager(QObject):
             await session.send_tool_response(function_responses=responses)
 
     def is_active(self) -> bool:
-        return self._session_active or bool(self._thread and self._thread.is_alive())
+        with self._session_lock:
+            return self._session_active or bool(self._thread and self._thread.is_alive())
 
     def is_live_screen_enabled(self) -> bool:
         return self._live_screen_enabled
 
     def set_live_screen_enabled(self, enabled: bool) -> None:
         """Enable or disable continuous live screen streaming during an active Gemini Live session."""
-        flag = bool(enabled)
+        flag = bool(enabled and not self._settings.privacy_locked and self._settings.screen_mode != "Privacy Mode")
         self._live_screen_enabled = flag
         if flag:
             self._had_image = True
@@ -492,7 +510,16 @@ class GeminiLiveManager(QObject):
             self._resumption_ts = 0.0
 
         with self._session_lock:
+            if self._settings.privacy_locked or (initial_bundle is not None and self._settings.screen_mode == "Privacy Mode"):
+                self.state_changed.emit("idle")
+                return
             if self._session_active or (self._thread is not None and self._thread.is_alive()):
+                if self._stop_event.is_set():
+                    # Only a fresh explicit start may queue a restart. A delayed
+                    # image from a stopped session must never reopen a mic.
+                    if initial_bundle is None and not output_only:
+                        self._pending_restart = (None, "", reset_context, False)
+                    return
                 if initial_bundle is not None:
                     self.send_screen_bundle(initial_bundle, initial_prompt)
                 return
@@ -503,6 +530,7 @@ class GeminiLiveManager(QObject):
                 self.state_changed.emit("idle")
                 return
 
+            self._pending_restart = None
             self._stop_event.clear()
             self._output_only = output_only
             self._cleared = False
@@ -523,15 +551,20 @@ class GeminiLiveManager(QObject):
 
     def stop_session(self, wait: bool = False) -> None:
         """Close the active Gemini Live session and release audio devices."""
-        self._stop_event.set()
+        with self._session_lock:
+            self._pending_restart = None
+            self._stop_event.set()
+            self._live_screen_enabled = False
+            loop = self._loop
+            thread = self._thread
         self._drain_playback()
-        if self._loop and self._loop.is_running():
+        if loop and loop.is_running():
             try:
-                self._loop.call_soon_threadsafe(self._cancel_loop_tasks)
+                loop.call_soon_threadsafe(self._cancel_loop_tasks)
             except Exception:
                 pass
-        if wait and self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
+        if wait and thread is not None and thread is not threading.current_thread() and thread.is_alive():
+            thread.join(timeout=2.0)
 
     def _enqueue_latest_bundle_on_loop(self, bundle: CaptureBundle, prompt_hint: str) -> None:
         if not self._out_media_queue:
@@ -545,7 +578,7 @@ class GeminiLiveManager(QObject):
 
     def send_screen_bundle(self, bundle: CaptureBundle, prompt_hint: str = "") -> None:
         """Queue one approved view. Never restart a stopped session from a delayed callback."""
-        if self._stop_event.is_set() or not self.is_active():
+        if self._stop_event.is_set() or not self.is_active() or self._settings.privacy_locked or self._settings.screen_mode == "Privacy Mode":
             return
         self._drain_playback()
         self._had_image = True
@@ -600,6 +633,7 @@ class GeminiLiveManager(QObject):
             return False
         was_speaking = self.is_mic_muted_for_echo()
         self._suppress_playback_until_turn_end = True
+        self._suppress_since = time.monotonic()
         self._drain_playback()
         out = self._active_out_stream
         if out is not None:
@@ -696,15 +730,23 @@ class GeminiLiveManager(QObject):
             self._live_screen_event = None
             if self._had_image or self._cleared or self._stop_event.is_set():
                 self._resumption_handle = None
-            latest = self._latest
-            self._latest = (None, "")
-            self._pending_initial_bundle = None
-            if self._preloading and not handoff_to_fallback:
-                self._warmup.prepare(self._settings)
-            if handoff_to_fallback and not self._stop_event.is_set():
-                self.error_occurred.emit("Live voice quota/model unavailable. Check API key or try again shortly.")
-            self._output_only = False
-            self.state_changed.emit("idle")
+            self._live_screen_enabled = False
+            with self._session_lock:
+                self._latest = (None, "")
+                self._pending_initial_bundle = None
+                self._pending_initial_prompt = ""
+                self._output_only = False
+                restart, self._pending_restart = self._pending_restart, None
+                if self._thread is threading.current_thread():
+                    self._thread = None
+                if restart is not None and not self._settings.privacy_locked:
+                    self.start_session(*restart)
+                else:
+                    if self._preloading and not handoff_to_fallback:
+                        self._warmup.prepare(self._settings)
+                    if handoff_to_fallback and not self._stop_event.is_set():
+                        self.error_occurred.emit("Live voice quota/model unavailable. Check API key or try again shortly.")
+                    self.state_changed.emit("idle")
 
     def _get_valid_resumption_handle(self) -> Optional[str]:
         now = time.time()
@@ -726,6 +768,7 @@ class GeminiLiveManager(QObject):
         from src.audio_quality import Speaker, Tempo
         self.mic_drops = 0
         self._suppress_playback_until_turn_end = False
+        self._suppress_since = 0.0
         hybrid = HybridVad(self._settings)
         if model_name in self._server_only or "duplex" in model_name:
             hybrid.enabled = False
@@ -808,7 +851,7 @@ class GeminiLiveManager(QObject):
             )
             headphones = self._settings.audio_mode == "Headphones"
             gate = Interruption(headphones)
-            duplex = self._settings.full_duplex and self._settings.audio_mode != "Low CPU"
+            duplex = use_full_duplex(self._settings)
 
             def _speaker_worker():
                 try:
@@ -940,11 +983,20 @@ class GeminiLiveManager(QObject):
                             audio=types.Blob(data=data, mime_type="audio/pcm;rate=16000")
                         )
 
+                def reopen():
+                    if getattr(mic_stream, "cancellable_recovery", False):
+                        return mic_stream.recover(self._stop_event)
+                    return mic_stream.recover()
+
+                stream_ended = False
                 zero_frames = levels = previous_drops = 0
                 last_engine = (bool(cleaner.apm), bool(cleaner.detector))
                 while not self._stop_event.is_set():
                     if speaker_stop.is_set():
-                        raise RuntimeError("Audio device failed")
+                        raise RuntimeError("Audio device failed (speaker)")
+                    if (self._suppress_playback_until_turn_end and self._suppress_since
+                            and time.monotonic() - self._suppress_since > 2.5):
+                        self._suppress_playback_until_turn_end = False
                     if input_finished.is_set():
                         # _after_playback owns shutdown. No reopen or sends here.
                         await asyncio.Event().wait()
@@ -952,15 +1004,17 @@ class GeminiLiveManager(QObject):
                     try:
                         # Keep the queue read in the sender task. wait_for can
                         # consume an external cancellation as a packet arrives.
+                        if getattr(mic_stream, "pump_failed", False):
+                            raise asyncio.TimeoutError()
                         async with asyncio.timeout(2.5):
                             chunk, guarded = await mic_async_queue.get()
                     except asyncio.TimeoutError:
                         if not self._stop_event.is_set() and not input_finished.is_set() and media_idle_event.is_set():
-                            ready = muted = False
+                            ready = muted = stream_ended = False
                             zero_frames = 0
                             self.state_changed.emit("recovering")
                             self.status_message.emit("No microphone packets • reopening input…")
-                            recovery = asyncio.create_task(asyncio.to_thread(mic_stream.recover), name="MicReopen")
+                            recovery = asyncio.create_task(asyncio.to_thread(reopen), name="MicReopen")
                             try:
                                 await asyncio.shield(recovery)
                             except asyncio.CancelledError:
@@ -991,6 +1045,7 @@ class GeminiLiveManager(QObject):
                         input_state()
                     if playing:
                         hybrid.reset()
+                        stream_ended = False
                     if guarded or (playing and not self._settings.barge_in_enabled):
                         await send(bytes(len(chunk)))
                         continue
@@ -1028,13 +1083,17 @@ class GeminiLiveManager(QObject):
                         self.interrupt_speech()
                         if completed:
                             self._suppress_playback_until_turn_end = False
-                        echo.clear()
+                        echo.trim_to_tail(echo.output_ms)
                         last_activity_ts[0] = time.monotonic()
                         if not duplex:
                             for part in lead:
                                 await send(part)
                     else:
                         gate.reset()
+                        if stream_ended:
+                            if not cleaner.active and not getattr(cleaner, "onset", 0):
+                                continue
+                            stream_ended = False
                         if cleaner.active:
                             last_activity_ts[0] = time.monotonic()
                         await send(enhanced)
@@ -1044,10 +1103,13 @@ class GeminiLiveManager(QObject):
                             # One separate end marker after the last audio packet.
                             # Silence and ambiguous speech still use server VAD.
                             await hybrid.finish(session)
+                            stream_ended = hybrid.enabled
 
             async def _send_media_loop():
                 while not self._stop_event.is_set():
                     kind, bundle, hint = await self._out_media_queue.get()
+                    if input_finished.is_set() or self._settings.privacy_locked:
+                        continue
                     if kind == "proactive" and hint:
                         last_activity_ts[0] = time.monotonic()
                         if not self._stop_event.is_set():
@@ -1122,6 +1184,8 @@ class GeminiLiveManager(QObject):
                 last_sent_ts: float = 0.0
                 hidden = False
                 while not self._stop_event.is_set():
+                    if input_finished.is_set():
+                        await asyncio.Event().wait()
                     if not self._live_screen_enabled:
                         last_fp = None
                         try:
@@ -1146,7 +1210,8 @@ class GeminiLiveManager(QObject):
                         hidden = not hidden
                         if hidden:
                             self.status_message.emit("Screen Vision paused • a blocked app is visible")
-                    if captured is not None and not self._stop_event.is_set() and self._live_screen_enabled:
+                    if (captured is not None and not self._stop_event.is_set() and self._live_screen_enabled
+                            and not input_finished.is_set() and not self._settings.privacy_locked):
                         frame_jpeg, fp = captured
                         now_m = time.monotonic()
                         changed = True
@@ -1167,7 +1232,7 @@ class GeminiLiveManager(QObject):
                 while not self._stop_event.is_set():
                     await asyncio.sleep(.1)
                     if speaker_stop.is_set():
-                        raise RuntimeError("Audio device failed")
+                        raise RuntimeError("Audio device failed (speaker)")
 
             async def _idle_quota_guard():
                 """Auto-disconnect Live WebSocket after N seconds of silence to preserve free API quota."""
@@ -1184,7 +1249,9 @@ class GeminiLiveManager(QObject):
 
             async def _receive_loop():
                 while not self._stop_event.is_set():
+                    received = False
                     async for response in session.receive():
+                        received = True
                         if self._stop_event.is_set() or self._cleared:
                             return
                         if input_finished.is_set():
@@ -1209,7 +1276,7 @@ class GeminiLiveManager(QObject):
                             self._drain_playback()
                             hybrid.reset()
                             pacing.end_turn()
-                            echo.clear()
+                            echo.trim_to_tail(echo.output_ms)
                             gate.reset()
                             reply_done.clear()
                             if self._active_out_stream is not None:
@@ -1285,6 +1352,11 @@ class GeminiLiveManager(QObject):
                             self.reply_completed.emit()
                             self.turn_finished.emit()
                             reply_done.set()
+                    if input_finished.is_set():
+                        # Do not reconnect a one-turn session while audio drains.
+                        await asyncio.Event().wait()
+                    if not received and not self._stop_event.is_set():
+                        raise ConnectionError("Live stream ended without a response")
 
             async def _after_playback():
                 # Server completion can precede local playback by several seconds.

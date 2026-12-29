@@ -282,7 +282,7 @@ class OnboardingWizard(QDialog):
         self.barge_check.setChecked(self._settings.barge_in_enabled)
         c_lay.addWidget(self.one_turn_check)
         c_lay.addWidget(self.barge_check)
-        self.duplex_check = QCheckBox("Full duplex • send mic audio to Gemini during Live replies", card)
+        self.duplex_check = QCheckBox("Full duplex • send mic audio during replies in Headphones mode", card)
         self.duplex_check.setChecked(self._settings.full_duplex)
         def sync_duplex():
             enabled = self.barge_check.isChecked() and self.room_combo.currentText() != "Low CPU"
@@ -314,7 +314,7 @@ class OnboardingWizard(QDialog):
         c_lay.addWidget(sec)
 
         self.memory_check = QCheckBox(
-            "Local AI Memory — remember your preferences and context privately on this PC", card
+            "Local AI Memory — save preferences and use relevant context in Gemini", card
         )
         self.memory_check.setChecked(bool(getattr(self._settings, "auto_memory_enabled", True)))
 

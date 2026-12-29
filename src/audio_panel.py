@@ -71,11 +71,25 @@ class AudioPanel(QScrollArea):
                 180: "Ultra (Soft Voice) • 180%",
             },
         )
+        self.eq = combo("Voice EQ", aq.EQ, s.speaker_eq)
+        self.speed = preset(
+            "Reply speed",
+            80,
+            125,
+            s.voice_speed,
+            {
+                85: "Slow • 85%",
+                95: "Relaxed • 95%",
+                100: "Normal • 100% (recommended)",
+                110: "Fast • 110%",
+                120: "Very Fast • 120%",
+            },
+        )
         self.volume = preset(
             "Pet volume", 10, 150, s.voice_volume, {100: "Normal • 100% (recommended)"}
         )
 
-        self.duplex = QCheckBox("Send mic audio during replies (full duplex)")
+        self.duplex = QCheckBox("Full duplex during replies in Headphones mode")
         self.duplex.setChecked(s.full_duplex)
         self.hybrid = QCheckBox("Use local speech-end detection with Gemini")
         self.hybrid.setChecked(s.hybrid_vad)
@@ -93,7 +107,7 @@ class AudioPanel(QScrollArea):
         dlg.barge.toggled.connect(sync_mode)
         sync_mode()
         hint = QLabel(
-            "With interrupt on and full duplex off, confirmed interruptions still send buffered speech. "
+            "Speakers use echo protection. Only confirmed interruptions send buffered speech during playback. "
             "Low CPU disables local speech-end detection and speaker interruption. "
             "Soft speech boost and adaptive noise floor are automatic. "
             "Use 'Ultra (Soft Voice) • 180%' if you speak very softly, or 'Low CPU' on older PCs."
@@ -113,7 +127,7 @@ class AudioPanel(QScrollArea):
             mic_floor=self.s.mic_floor if (self.device.currentData() or "") == self.s.mic_name else 25,
             audio_mode=mode,
             mic_sensitivity=self.sensitivity.value(),
-            voice_speed=self.s.voice_speed,
+            voice_speed=self.speed.value(),
             voice_volume=self.volume.value(),
-            speaker_eq=self.s.speaker_eq,
+            speaker_eq=self.eq.currentText(),
         )

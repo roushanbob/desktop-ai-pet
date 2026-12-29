@@ -1,9 +1,9 @@
 {
-  "Chat & voice": "Gemini text chat, live/fallback voice, and adaptive Hindi/Hinglish/English mirroring. Internet and Gemini key required.",
-  "Local memory": "SQLite local memory (brain.db) that learns user profile, preferences, and conversation context privately on device.",
+  "Chat & voice": "Gemini text chat, Live voice, and adaptive Hindi/Hinglish/English mirroring. Internet and Gemini key required.",
+  "Local memory": "SQLite local memory (brain.db) that learns user profile, preferences, and conversation context on device. Relevant context can be sent to Gemini.",
   "Reminders & clock": "Accurate local time/date awareness and proactive online-aware voice reminders (silent while offline, apologizes and delivers when back online).",
-  "Pet": "Animated floating pet, skins, size and personality. Click for voice; right-click for chat.",
-  "Screen sharing": "User-requested screen sharing with preview and privacy lock.",
+  "Pet": "Animated floating pet, skins, size, personality, automatic fullscreen hiding and activity moods. Click for voice; right-click for chat.",
+  "Screen sharing": "User-requested screen sharing with chat and highlight previews, opt-in Live Screen Vision and privacy lock.",
   "Unavailable": "No general PC control, app launching, input automation, dictation, or global keyboard/mouse hooks.",
   "Quick controls": "Voice/chat controls for Wi-Fi ON/OFF, Bluetooth ON/OFF, full Brightness & Volume control, and direct YouTube video/song playback."
 }

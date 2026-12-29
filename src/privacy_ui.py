@@ -246,3 +246,21 @@ def request_image(owner, points=None, voice=False):
         review.canvas.clear()
         review.canvas.image = None
         review.deleteLater()
+
+
+def review_highlight(owner, bundle):
+    """Review the existing crop, never re-capture or send the unedited second image."""
+    import io
+    from PIL import Image
+    kind = "area" if bundle.crop_jpeg else "screen"
+    with Image.open(io.BytesIO(bundle.crop_jpeg or bundle.full_jpeg)) as original:
+        image = original.convert("RGB")
+    review = Review(image, kind, voice=owner._settings.highlight_followup_mic)
+    try:
+        review.scan(owner._settings.auto_redact)
+        if review.exec() and review.confirm.isChecked() and not owner._locked:
+            return privacy.approved(review.canvas.image, kind)
+    finally:
+        review.canvas.clear()
+        review.canvas.image = None
+        review.deleteLater()

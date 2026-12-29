@@ -67,8 +67,8 @@ QTabBar::tab {
     border-bottom: none;
     border-top-left-radius: 10px;
     border-top-right-radius: 10px;
-    padding: 8px 16px;
-    margin-right: 4px;
+    padding: 8px 10px;
+    margin-right: 3px;
     font-weight: 600;
     font-size: 12px;
 }

@@ -1,19 +1,26 @@
-# Desktop AI Pet v4.0.1
+# Desktop AI Pet v4.1.0
 
-Windows x64 desktop companion with Gemini Live voice, chat, screen explanations, reminders, local memory and custom pet skins.
+An animated Windows desktop companion with Gemini Live voice, multilingual chat, screen explanations, local memory and reminders.
 
-Read [START-HERE.md](START-HERE.md) for setup in Hinglish and [release notes](RELEASE-NOTES-v4.0.1.md) for the microphone changes. Extract into a new folder, run Setup-and-Check.bat with Python 3.11 x64, then Start-Pet.bat. Optional installer builds use `DesktopPetAI-v4.0.1-Setup-x64.exe`.
+**[Download the Windows x64 installer](https://github.com/roushanbob/desktop-ai-pet/releases/download/v4.1.0/DesktopPetAI-v4.1.0-Setup-x64.exe)** · [Release notes and checksum](https://github.com/roushanbob/desktop-ai-pet/releases/tag/v4.1.0) · [Hinglish guide](START-HERE.md)
 
-## What leaves the computer
+Quit the old pet from the system tray before installing. The Windows 10/11 x64 installer includes Python and the local voice processors. The installer is unsigned. Verify its SHA-256 against the release checksum. Gemini needs your own API key and internet access.
 
-Local voice warm-up opens no streams. A Live conversation sends processed audio to Gemini, including during playback when full duplex is active. The app sends screenshots for direct highlights and enabled screen sharing. The default Shift + Drag gesture can share an image without opening the mic. Change it in Shortcuts. Cloud chat and online reminders need connectivity. Reminder speech may use Edge TTS. Memory can store transcripts locally. Keep your profile and key private.
+To run from source, extract into a fresh folder, install Python 3.11 x64 and run `Setup-and-Check.bat`, then `Start-Pet.bat`. Both versions use the same Windows profile. Saved keys migrate to Windows account protection, so earlier versions may require re-entry.
 
-## Voice pipeline
+## What is included
 
-PortAudio capture prefers Windows WASAPI, then uses supported native formats with SoXR conversion to 16 kHz mono PCM16. Each block spans 20 ms. WebRTC processes 10 ms frames. Silero uses 32 ms windows. The optional local endpoint waits at least the selected pause in low-confidence frames. Gemini automatic detection remains enabled. Speaker playback uses 24 kHz audio with device conversion where needed.
+- Gemini Live and text chat, Hindi, Hinglish and English, six animated pets and local reminders.
+- Fullscreen auto-hide and foreground activity moods. Position is saved after dragging.
+- Speaker echo protection, headphone duplex, soft speech handling, a local mic meter, pitch-preserving speed control and voice EQ.
+- Optional local memory, quick controls, previewed highlights, Live Screen Vision and privacy lock.
 
-The chat shows connection, microphone startup, response, transfer and recovery states. Input and filtered levels are local RMS summaries. Long stalls discard oldest frames. Use the Stop button, Ctrl+Shift+V or the privacy lock to end a session. Hiding the pet leaves voice running.
+## Data flow
 
-## Maintenance
+Live audio and chat use Gemini. Live Screen Vision can periodically share the full display under the pointer after consent. Highlight and chat previews are separate settings. A disabled highlight preview permits immediate full-display and close-up uploads. OCR can miss sensitive information. Inspect previews before confirming. Hiding the pet does not stop voice. Reminders may use Edge TTS. Local context can be included in Gemini prompts when enabled.
 
-Run `python -m pytest -q -rs tests` in the project environment. The test suite uses simulated streams and cloud clients. Windows-Diagnostics.bat checks available formats. See TEST-NOTES.txt for manual checks. The optional installer workflow is described in RELEASE.md.
+On Windows, the app saves the API key using the current user's DPAPI in settings.json and settings.bak. This does not encrypt the local memory database. A blank key field also supports GEMINI_API_KEY or GOOGLE_API_KEY in the process environment.
+
+## Verification
+
+Run `python -m pytest -q -rs tests` inside the project environment. See [test notes](TEST-NOTES.txt), [validation scope](VALIDATION.txt) and [release build guide](RELEASE.md). No profile, API key, build environment or installer is bundled.

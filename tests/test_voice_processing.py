@@ -187,7 +187,7 @@ def test_live_during_playback(monkeypatch, duplex, interrupt):
     monkeypatch.setattr(live.compat, "client_for", lambda _: client)
     if duplex is None:
         settings = AppSettings(api_key="test")
-        duplex = interrupt = True
+        duplex, interrupt = False, True
     else:
         settings = AppSettings(api_key="test", barge_in_enabled=interrupt,
                                full_duplex=duplex, audio_mode="Headphones")
@@ -196,11 +196,12 @@ def test_live_during_playback(monkeypatch, duplex, interrupt):
         sent.append(audio.data)
     async def receive():
         manager._speaker_active_until = live.time.monotonic()+2
-        for _ in range(4):
+        # Five frames confirm a near-end interruption on speakers, three on headphones.
+        n = 5 if settings.audio_mode == "Auto" else 4
+        for _ in range(n):
             callbacks[0](tone(320),320,None,None)
-        # Guarded mode sends two silence packets plus all four speech packets.
-        # Wait for all expected data before stop_session cancels the send loop.
-        expected = 6 if interrupt and not duplex else 4
+        guard = 4 if settings.audio_mode == "Auto" else 2
+        expected = n + guard if interrupt and not duplex else n
         for _ in range(200):
             if len(sent) >= expected:
                 break
@@ -214,7 +215,9 @@ def test_live_during_playback(monkeypatch, duplex, interrupt):
     asyncio.run(run())
     assert len(closed) == 2
     assert all(len(b) == 640 for b in sent)
-    if duplex:
+    if settings.audio_mode == "Auto":
+        assert sent == [bytes(640)] * 4 + [tone(320)] * 5
+    elif duplex:
         assert sent == [tone(320)] * 4
     elif interrupt:
         assert sent == [bytes(640)] * 2 + [tone(320)] * 4

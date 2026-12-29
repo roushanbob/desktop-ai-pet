@@ -92,20 +92,22 @@ class HybridVad:
         self.reset()
 
     def reset(self):
-        self.voiced = self.quiet = 0
+        self.voiced = self.quiet = self.soft_hold = 0
 
     def push(self, cleaner, samples):
         if not self.enabled or cleaner.detector is None:
             self.reset()
             return False
-        # Count actual samples, not scheduling time. Ignore faint room hum
-        # below 0.16 so silence accumulation doesn't keep resetting.
+        # The detector updates every 32 ms while capture runs at 20 ms.
+        # Count each captured block once during silence, even between updates.
         if cleaner.prob >= .32 and cleaner.active:
-            self.voiced += samples
+            if getattr(cleaner, "detector_updated", True) or self.voiced:
+                self.voiced += samples
+            self.quiet = self.soft_hold = 0
+        elif getattr(cleaner, "soft_speech", False):
             self.quiet = 0
-        elif cleaner.prob >= .16 or getattr(cleaner, "soft_speech", False):
-            # A weak voice may extend an established turn. Hangover by itself
-            # must not keep the stream open, nor should noise start a new turn.
+        elif cleaner.prob >= .16 and self.soft_hold < 12800:
+            self.soft_hold += samples
             self.quiet = 0
         else:
             self.quiet += samples

@@ -1,13 +1,13 @@
 """Desktop AI Pet companion with local memory, adaptive language, accurate clock, and online-aware proactive voice reminders."""
 import os
 import sys
+import time
 from dataclasses import replace
 from PySide6.QtCore import QObject, Qt, Signal, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QMessageBox,
+    QScrollArea,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -33,8 +35,10 @@ from src.pet_window import PetWindow
 from src.chat_popup import ChatPopup
 from src.gemini_live import GeminiTextClient, GeminiLiveManager
 from src.memory_engine import MemoryEngine
+from src.ghost_mode import GhostModeMonitor
+from src.settings_controls import DropDown
 from src.network_monitor import NetworkMonitor
-from src.privacy import DEFAULT_BLOCK, Denied
+from src.privacy import DEFAULT_BLOCK, Denied, MODES
 from src.proactive_speaker import ProactiveSpeaker
 from src.reminder_engine import ReminderEngine
 from src.tools_registry import ToolExecutor
@@ -44,6 +48,7 @@ from src import skins, companion
 
 
 class SettingsDialog(QDialog):
+    api_test_result = Signal(str)
 
     def __init__(self, settings, brain_db=None, tool_executor=None):
         super().__init__()
@@ -59,8 +64,9 @@ class SettingsDialog(QDialog):
             | Qt.WindowType.WindowTitleHint
             | Qt.WindowType.WindowCloseButtonHint
         )
-        self.setMinimumSize(640, 660)
-        self.resize(690, 740)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.setMinimumSize(min(640,screen.width()-20), min(560,screen.height()-48))
+        self.resize(min(780,screen.width()-20), min(780,screen.height()-48))
         self.setStyleSheet(APP_DIALOG_QSS)
         icon_path = get_resource_path('assets/icon.ico')
         if icon_path.exists():
@@ -91,25 +97,33 @@ class SettingsDialog(QDialog):
         tabs = QTabWidget()
         outer.addWidget(tabs, 1)
 
+        def scroll_tab(page, title):
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setWidget(page)
+            area.setFrameShape(QFrame.Shape.NoFrame)
+            tabs.addTab(area, title)
+
+
         # Tab 1: General & Voice
         general = QWidget()
         layout = QFormLayout(general)
         layout.setContentsMargins(16, 16, 16, 14)
         layout.setSpacing(10)
-        tabs.addTab(general, 'General && Voice')
+        scroll_tab(general, 'General && Voice')
         self.name = QLineEdit(settings.pet_name)
         self.name.setPlaceholderText('e.g., Nova, Chotu, Jarvis')
         self.key = QLineEdit(settings.api_key)
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText('Paste your Gemini API key (AIza...)')
-        self.language = QComboBox()
+        self.key.setPlaceholderText('Gemini API key • protected by your Windows account')
+        self.language = DropDown()
         self.language.addItems(LANGUAGE_OPTIONS)
         self.language.setCurrentText(settings.language)
         self.language.setToolTip("Auto follows each question. Hindi uses Devanagari, Hinglish uses Roman letters. A fixed reply preference does not translate your transcript.")
-        self.skin = QComboBox()
+        self.skin = DropDown()
         self.skin.addItems(skins.options())
         self.skin.setCurrentText(settings.skin)
-        self.style = QComboBox()
+        self.style = DropDown()
         self.style.addItems(list(companion.STYLES))
         self.style.setCurrentText(settings.personality)
         self.pet_size_box = QSpinBox()
@@ -138,7 +152,21 @@ class SettingsDialog(QDialog):
         layout.addRow(self.quick_controls)
         self.autostart = QCheckBox('Start automatically when Windows starts')
         self.autostart.setChecked(bool(getattr(settings, 'auto_start_windows', False)))
-        layout.addRow(self.autostart)
+        behavior = QWidget()
+        choices = QVBoxLayout(behavior)
+        choices.setContentsMargins(18,18,18,18)
+        choices.setSpacing(14)
+        self.auto_ghost = QCheckBox('Hide the pet while another app is full screen')
+        self.auto_ghost.setChecked(settings.auto_ghost_enabled)
+        self.context_moods = QCheckBox('Change pet mood based on the foreground app')
+        self.context_moods.setChecked(settings.context_moods_enabled)
+        for item in (self.auto_ghost, self.context_moods, self.autostart):
+            choices.addWidget(item)
+        hint = QLabel('Activity detection checks the active window locally. Move the pet to save its position.')
+        hint.setObjectName('HintText')
+        hint.setWordWrap(True)
+        choices.addWidget(hint)
+        choices.addStretch(1)
         self.pause = QSpinBox()
         self.pause.setRange(250, 1500)
         self.pause.setSingleStep(50)
@@ -157,7 +185,7 @@ class SettingsDialog(QDialog):
         mem_layout.setContentsMargins(16, 16, 16, 14)
         mem_layout.setSpacing(10)
         tabs.addTab(mem_tab, 'Memory && Profile')
-        self.auto_memory = QCheckBox('Enable Local AI Memory (remember preferences privately on this PC)')
+        self.auto_memory = QCheckBox('Save memory on this PC and use relevant context in Gemini')
         self.auto_memory.setChecked(bool(getattr(settings, 'auto_memory_enabled', True) or settings.memory_enabled))
         mem_layout.addWidget(self.auto_memory)
         add_mem_row = QHBoxLayout()
@@ -199,7 +227,8 @@ class SettingsDialog(QDialog):
         self.rem_title_in.setPlaceholderText('Reminder title (e.g., Team standup)')
         self.rem_time_in = QLineEdit()
         self.rem_time_in.setPlaceholderText('Time (e.g., in 10 minutes / tomorrow 9 AM)')
-        self.rem_rec_in = QComboBox()
+        self.rem_rec_in = DropDown()
+        self.rem_rec_in.setMinimumContentsLength(10)
         self.rem_rec_in.addItems(['none', 'daily', 'weekly', 'weekdays'])
         add_rem_btn = QPushButton('Add')
         add_rem_btn.setObjectName('PrimaryBtn')
@@ -232,9 +261,25 @@ class SettingsDialog(QDialog):
         priv_layout.setContentsMargins(16, 16, 16, 14)
         priv_layout.setSpacing(10)
         tabs.addTab(priv_tab, 'Privacy')
+        self.share_mode = DropDown()
+        self.share_mode.addItems(MODES)
+        self.share_mode.setCurrentText(settings.screen_mode)
+        priv_layout.addWidget(QLabel("Chat preview scope • Privacy Mode blocks all screen sharing"))
+        priv_layout.addWidget(self.share_mode)
         self.review_share = QCheckBox('Preview the screen before sending it with a chat message')
         self.review_share.setChecked(settings.review_before_sharing)
-        self.review_share.setToolTip('Applies to chat messages. Highlight and Screen Vision during voice send the screen without a preview.')
+        def constrain_scope(mode):
+            forced = mode not in ("Balanced", "Full Screen")
+            self.review_share.setEnabled(not forced)
+            if forced:
+                self.review_share.setChecked(True)
+        self.share_mode.currentTextChanged.connect(constrain_scope)
+        constrain_scope(self.share_mode.currentText())
+        self.review_share.setToolTip('Live Screen Vision requires separate confirmation and streams without per-frame previews.')
+        self.review_gesture = QCheckBox('Preview highlights and share only the edited image')
+        self.review_gesture.setChecked(settings.review_highlights)
+        self.review_gesture.setToolTip('When off, highlights send a full display and close-up immediately.')
+        priv_layout.addWidget(self.review_gesture)
         priv_layout.addWidget(self.review_share)
         self.redact = QCheckBox('In the preview, hide lines that look like passwords, card numbers or emails')
         self.redact.setChecked(settings.auto_redact)
@@ -254,7 +299,7 @@ class SettingsDialog(QDialog):
         sc_layout = QVBoxLayout(sc_tab)
         sc_layout.setContentsMargins(16, 16, 16, 14)
         sc_layout.setSpacing(12)
-        tabs.addTab(sc_tab, 'Shortcuts')
+        scroll_tab(sc_tab, 'Shortcuts')
 
         kb_card = QFrame(sc_tab)
         kb_card.setObjectName('CardPanel')
@@ -279,7 +324,7 @@ class SettingsDialog(QDialog):
             ('Mic ON / OFF', self.shortcut),
             ('Show / Hide Pet', self.shortcut_pet),
             ('Direct Screen Highlight', self.shortcut_highlight),
-            ('Privacy Lock (Mic & Screen)', self.shortcut_lock),
+            ('Privacy Lock (Mic and Screen)', self.shortcut_lock),
         ]
         for lbl, btn in self._shortcut_buttons:
             btn.setMinimumWidth(180)
@@ -295,11 +340,11 @@ class SettingsDialog(QDialog):
         m_lay.setSpacing(10)
         m_title = QLabel('Direct Screen Underline Gesture', mouse_card)
         m_title.setObjectName('SectionTitle')
-        m_hint = QLabel('Hold the selected key and drag your mouse over any text or error on screen — your pet sees it immediately with no permission popup.', mouse_card)
+        m_hint = QLabel('Hold the selected key and drag your mouse over any text or error on screen — review the highlighted image before sharing. You can change this in Privacy.', mouse_card)
         m_hint.setObjectName('HintText')
         m_hint.setWordWrap(True)
         m_form = QFormLayout()
-        self.underline_trigger = QComboBox(mouse_card)
+        self.underline_trigger = DropDown()
         self.underline_trigger.addItems(UNDERLINE_TRIGGER_OPTIONS)
         self.underline_trigger.setCurrentText(getattr(settings, 'underline_drag_trigger', 'Shift + Drag'))
         m_form.addRow('Underline Trigger', self.underline_trigger)
@@ -321,8 +366,41 @@ class SettingsDialog(QDialog):
         sc_footer.addWidget(reset_sc_btn)
         sc_layout.addLayout(sc_footer)
         sc_layout.addStretch(1)
+        tabs.addTab(behavior, 'Pet')
+        from src.config import DEFAULT_LIVE_MODELS, DEFAULT_TEXT_MODELS, DEFAULT_VOICES
+        api = QWidget()
+        api_layout = QVBoxLayout(api)
+        api_layout.setContentsMargins(18,18,18,18)
+        api_form = QFormLayout()
+        api_layout.addLayout(api_form)
 
-        note = QLabel('Mic starts OFF on launch. Left-click the pet or press your shortcut to toggle voice. During Live sessions, full duplex sends mic audio to Gemini even while the pet replies. Change this in Mic & Audio.')
+        def model_box(label, items, current):
+            box = DropDown()
+            box.addItems(list(dict.fromkeys([*items, current])))
+            box.setCurrentText(current)
+            api_form.addRow(label, box)
+            return box
+
+        self.live_model = model_box("Live voice model", ["Auto", *DEFAULT_LIVE_MODELS], settings.live_model)
+        self.text_model = model_box("Text model", ["Auto", *DEFAULT_TEXT_MODELS], settings.text_model)
+        self.voice_name = model_box("Speaking voice", DEFAULT_VOICES, settings.voice_name)
+        self.test_api = QPushButton("Test API")
+        self.test_api.setObjectName("PrimaryBtn")
+        self.test_api.clicked.connect(self._test_api)
+        self.api_test_result.connect(self._show_api_test)
+        self.api_report = QPlainTextEdit()
+        self.api_report.setReadOnly(True)
+        self.api_report.setPlaceholderText("Test results will appear here.")
+        notice = QLabel("Enter a key under General & Voice. Auto tries available models. Test API uses Gemini quota "
+                        "for sample text, a generated blue image and silence. No microphone, screen or chat history is used.")
+        notice.setObjectName("HintText")
+        notice.setWordWrap(True)
+        api_layout.addWidget(notice)
+        api_layout.addWidget(self.test_api)
+        api_layout.addWidget(self.api_report, 1)
+        tabs.addTab(api, 'Gemini')
+
+        note = QLabel('Mic starts OFF on launch. Left-click the pet or press your shortcut to toggle voice. In Headphones mode full duplex sends mic audio during replies. Speakers use echo protection.')
         note.setObjectName('HintText')
         note.setWordWrap(True)
         layout.addRow(note)
@@ -350,6 +428,33 @@ class SettingsDialog(QDialog):
         self._check_shortcut_conflicts()
         self._refresh_memory_list()
         self._refresh_reminder_list()
+
+    def _show_api_test(self, result):
+        self.api_report.setPlainText(result)
+        self.test_api.setEnabled(True)
+
+    def _test_api(self):
+        import threading
+        from src import compat
+        from src.config import AppSettings
+        sample = AppSettings(api_key=self.key.text().strip(), live_model=self.live_model.currentText(),
+                             text_model=self.text_model.currentText(), voice_name=self.voice_name.currentText(),
+                             auto_memory_enabled=False, quick_controls_enabled=False)
+        if not sample.effective_api_key():
+            self.api_report.setPlainText("Add your Gemini API key under General & Voice first.")
+            return
+        self.test_api.setEnabled(False)
+        self.api_report.setPlainText("Testing Gemini with sample data…")
+        def worker():
+            try:
+                _, result = compat.diagnose(sample)
+            except Exception as exc:
+                result = compat.explain(exc)
+            try:
+                self.api_test_result.emit(result)
+            except RuntimeError:
+                pass  # Settings was closed.
+        threading.Thread(target=worker, name="GeminiDiagnostics", daemon=True).start()
 
     def _sync_save_enabled(self):
         if self._save_btn is not None:
@@ -490,6 +595,9 @@ class SettingsDialog(QDialog):
             self.settings,
             pet_name=self.name.text().strip() or 'Chotu',
             api_key=self.key.text().strip(),
+            live_model=self.live_model.currentText(),
+            text_model=self.text_model.currentText(),
+            voice_name=self.voice_name.currentText(),
             language=self.language.currentText(),
             skin=self.skin.currentText(),
             personality=self.style.currentText(),
@@ -511,7 +619,11 @@ class SettingsDialog(QDialog):
             quick_controls_enabled=self.quick_controls.isChecked(),
             auto_start_windows=self.autostart.isChecked(),
             dnd=self.dnd_check.isChecked(),
+            screen_mode=self.share_mode.currentText(),
             review_before_sharing=self.review_share.isChecked(),
+            review_highlights=self.review_gesture.isChecked(),
+            auto_ghost_enabled=self.auto_ghost.isChecked(),
+            context_moods_enabled=self.context_moods.isChecked(),
             auto_redact=self.redact.isChecked(),
             blocked_apps=self.blocked.toPlainText(),
             **self.audio.values(),
@@ -535,6 +647,9 @@ class DesktopPetApp(QObject):
         self._voice_requested = False
         self._settings_open = False
         self._live_state = "idle"
+        self._highlight_epoch = 0
+        self._preview_open = False
+        self._sticky_status_until = 0.0
         self._voice_error = ""
 
         # Core local brain, memory, tools, network monitor, and proactive reminder engine
@@ -545,6 +660,8 @@ class DesktopPetApp(QObject):
         self._pet = PetWindow(self._settings.pet_size, self._settings.sleep_timeout_seconds)
         self._pet.set_companion(self._settings.skin, companion.level(self._settings))
         self._chat = ChatPopup(self._settings.pet_name, False)
+        if getattr(self._settings, "_key_warning", ""):
+            self._chat.append_system_note(self._settings._key_warning)
 
         self.text = GeminiTextClient(self._settings, memory_engine=self.memory_engine, tool_executor=self.tool_executor)
         self.live = GeminiLiveManager(self._settings, memory_engine=self.memory_engine, tool_executor=self.tool_executor)
@@ -577,6 +694,13 @@ class DesktopPetApp(QObject):
         self._pet.left_clicked.connect(self.toggle_voice)
         self._pet.right_clicked.connect(self.toggle_chat)
         self._pet.hide_requested.connect(self._pet.hide)
+        self._pet.position_changed.connect(self._save_pet_position)
+        self.ghost_monitor = GhostModeMonitor(
+            ignore_hwnd_provider=lambda: (int(self._pet.winId()), int(self._chat.winId())),
+        )
+        self.ghost_monitor.fullscreen_changed.connect(self._pet.set_ghost_mode)
+        self.ghost_monitor.activity_mood_changed.connect(self._pet.set_activity_mood)
+        self.ghost_monitor.configure(self._settings.auto_ghost_enabled, self._settings.context_moods_enabled)
 
         self._chat.voice_language = self._settings.language
         self.live.assistant_transcript.connect(self._chat.append_voice_answer)
@@ -597,11 +721,11 @@ class DesktopPetApp(QObject):
             trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
             sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
         )
-        self.underline_monitor.bundle_ready.connect(self._on_direct_highlight)
+        self.underline_monitor.bundle_ready.connect(self._review_highlight)
         self.direct_draw = DirectDrawOverlay(
             sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
         )
-        self.direct_draw.bundle_ready.connect(self._on_direct_highlight)
+        self.direct_draw.bundle_ready.connect(self._review_highlight)
         self.underline_monitor.refused.connect(self.voice_status)
         self.direct_draw.refused.connect(self.voice_status)
 
@@ -630,7 +754,12 @@ class DesktopPetApp(QObject):
             or os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
         )
 
+    def _save_pet_position(self, x, y):
+        self._settings.pet_x, self._settings.pet_y = int(x), int(y)
+        save_settings(self._settings)
+
     def _cancel_highlights(self):
+        self._highlight_epoch += 1
         self.underline_monitor.cancel_pending()
         self.direct_draw.cancel_pending()
 
@@ -647,6 +776,8 @@ class DesktopPetApp(QObject):
     def clear_chat(self):
         self._text_epoch += 1
         self._cancel_highlights()
+        self._chat.set_screen_vision(False)
+        self.live.set_live_screen_enabled(False)
         self.live.clear_history()
         self.text.clear_history()
         if self.busy:
@@ -654,10 +785,17 @@ class DesktopPetApp(QObject):
 
     def _apply_settings(self, new_settings) -> None:
         self.live.stop_session()
-        if self._settings.effective_api_key() != new_settings.effective_api_key():
+        if (self._settings.effective_api_key() != new_settings.effective_api_key()
+                or self._settings.live_model != new_settings.live_model):
             new_settings.last_live_model = ""
         self._settings = new_settings
+        self.live.set_live_screen_enabled(False)
+        self._chat.set_screen_vision(False)
         save_settings(self._settings)
+        self.ghost_monitor.configure(new_settings.auto_ghost_enabled, new_settings.context_moods_enabled)
+        if getattr(new_settings, "_key_warning", ""):
+            self._chat.append_system_note(new_settings._key_warning)
+            self._pet.show_bubble(new_settings._key_warning, duration_ms=7000)
         if not self._is_headless_test():
             set_windows_autostart(bool(getattr(self._settings, 'auto_start_windows', False)))
         self.memory_engine.update_settings(self._settings)
@@ -666,7 +804,7 @@ class DesktopPetApp(QObject):
         self.underline_monitor.configure(
             trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
             sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
-            locked=self._locked, blocked_apps=self._settings.blocked_apps,
+            locked=self._locked or self._settings.screen_mode == "Privacy Mode", blocked_apps=self._settings.blocked_apps,
         )
         for client in (self.text, self.live):
             client.update_settings(self._settings)
@@ -687,8 +825,9 @@ class DesktopPetApp(QObject):
             self.underline_monitor.configure(
                 trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
                 sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
-                locked=self._locked, blocked_apps=self._settings.blocked_apps,
+                locked=self._locked or self._settings.screen_mode == "Privacy Mode", blocked_apps=self._settings.blocked_apps,
             )
+            self.ghost_monitor.start()
             self.underline_monitor.start()
         self.network.start()
         self.reminder_engine.start()
@@ -697,21 +836,34 @@ class DesktopPetApp(QObject):
             self._chat.append_system_note(
                 'Your local memory and reminders file was damaged, so a new one was started. '
                 'The old file is kept as brain.damaged.db. Please set your reminders again.')
-        self.voice_status('Mic OFF — click pet or press shortcut')
+        self.voice_status(getattr(self._settings, '_key_warning', '') or 'Mic OFF — click pet or press shortcut')
 
     def _on_screen_vision_toggled(self, enabled: bool) -> None:
-        if enabled and self._locked:
+        if enabled and (self._locked or self._settings.screen_mode == 'Privacy Mode'):
             self._chat.set_screen_vision(False)
             self.live.set_live_screen_enabled(False)
-            self.voice_status('Screen locked — press Privacy Lock shortcut to unlock')
+            self.voice_status('Screen sharing blocked by Privacy Lock or Privacy Mode')
             return
+        if enabled:
+            approved = QMessageBox.question(
+                self._chat, "Enable Screen Vision?",
+                "During voice, Gemini will receive images of the entire display under the pointer "
+                "without per-frame previews. Text messages may include a screenshot too. Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if approved != QMessageBox.Yes or self._locked or self._settings_open:
+                self._chat.set_screen_vision(False)
+                self.live.set_live_screen_enabled(False)
+                return
         self.live.set_live_screen_enabled(enabled)
         self.voice_status('Live Screen Vision: ON' if enabled else 'Live Screen Vision: OFF')
 
     def trigger_direct_highlight(self) -> None:
+        if self._settings.screen_mode == "Privacy Mode":
+            self.voice_status("Screen sharing is off in Privacy Mode")
+            return
         if self._locked or self._settings_open:
             if self._locked:
-                self.voice_status('Screen locked — press Privacy Lock shortcut to unlock')
+                self.voice_status('Screen sharing blocked by Privacy Lock or Privacy Mode')
             return
         self._chat.hide()
         self.direct_draw.launch(sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
@@ -730,8 +882,30 @@ class DesktopPetApp(QObject):
         elif name == 'set_reminder':
             self.bridge.action_fx.emit('reminder')
 
+    def _review_highlight(self, bundle):
+        if self._settings.screen_mode == "Privacy Mode":
+            self.voice_status("Screen sharing is off in Privacy Mode")
+            return
+        if self._locked or self._settings_open or self._preview_open or bundle is None:
+            return
+        if not self._settings.effective_api_key() or not self._settings.review_highlights:
+            self._on_direct_highlight(bundle)
+            return
+        from src.privacy_ui import review_highlight
+        self._preview_open = True
+        epoch = self._highlight_epoch
+        try:
+            edited = review_highlight(self, bundle)
+        except Exception:
+            self.voice_status("Preview unavailable. Nothing shared.")
+            return
+        finally:
+            self._preview_open = False
+        if edited is not None and epoch == self._highlight_epoch:
+            self._on_direct_highlight(edited)
+
     def _on_direct_highlight(self, bundle) -> None:
-        if self._locked or self._settings_open or bundle is None:
+        if self._locked or self._settings_open or self._settings.screen_mode == "Privacy Mode" or bundle is None:
             return
         self._pet.play_action_fx('highlight', 2600)
         prompt = (
@@ -744,6 +918,9 @@ class DesktopPetApp(QObject):
             self._pet.show_bubble('Set your Gemini API key in Settings first.')
             return
 
+        if not bundle.crop_jpeg:
+            prompt = ("Explain the reviewed image in 1-3 short spoken sentences, "
+                      "then stay ready for my follow-up voice question.")
         self._pet.show()
 
         if self.live.is_active():
@@ -884,7 +1061,8 @@ class DesktopPetApp(QObject):
             return
         capture = None
         if include_screen:
-            if self._locked:
+            if self._locked or self._settings.screen_mode == "Privacy Mode":
+                self._chat.append_system_note("Screen sharing blocked by Privacy Lock or Privacy Mode.")
                 return
             if getattr(self._settings, 'review_before_sharing', False):
                 from src.privacy_ui import request_image
@@ -944,6 +1122,7 @@ class DesktopPetApp(QObject):
         self.finished()
         self._pet.play_action_fx('error', 2000)
         self._chat.append_system_note(message)
+        self.voice_status(message)
 
     def voice_error(self, message):
         self._voice_error = message
@@ -962,7 +1141,10 @@ class DesktopPetApp(QObject):
         if state == "idle":
             self._chat.finish_voice_turn()
             self._voice_requested = False
-            self.voice_status(self._voice_error or ('Privacy locked' if self._locked else 'Mic OFF — click pet or press shortcut'))
+            self._chat.set_screen_vision(False)
+            self.live.set_live_screen_enabled(False)
+            if self._voice_error or self._locked or time.monotonic() >= self._sticky_status_until:
+                self.voice_status(self._voice_error or ('Privacy locked' if self._locked else 'Mic OFF — click pet or press shortcut'))
         elif state == "listening":
             self.voice_status("Mic ON — listening...")
         elif state == "starting":
@@ -971,25 +1153,31 @@ class DesktopPetApp(QObject):
             self.voice_status("Stopping voice…")
 
     def voice_status(self, message):
+        if any(tag in message.lower() for tag in ('auto-paused','unavailable','locked','disconnected','quota')):
+            self._sticky_status_until = time.monotonic() + 4
         self._pet.show_bubble(message)
         self.tray.setToolTip((f'Desktop AI Pet v{__version__} | ' + message)[:127])
 
     def toggle_voice(self):
         if self._settings_open:
             return
-        if self.live.is_active():
+        if self.live.is_active() and self._live_state != 'stopping':
             self._voice_requested = False
             self._cancel_highlights()
             self.voice_state("stopping")
             self.live.stop_session()
             return
         if self._locked:
-            self.voice_status('Mic locked — press Ctrl+Shift+P to unlock')
+            key = self._settings.shortcut_privacy_lock or 'Privacy Lock'
+            self.voice_status(f'Mic locked — press {key} to unlock')
             return
         if not self._settings.effective_api_key():
             self.open_settings()
             return
         self._voice_requested = True
+        if self._live_state == "stopping":
+            self.voice_state("connecting")
+        self._sticky_status_until = 0.0
         self._voice_error = ""
         self._pet.show()
         self.voice_status('Connecting voice...')
@@ -1009,7 +1197,7 @@ class DesktopPetApp(QObject):
         self.underline_monitor.configure(
             trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
             sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
-            locked=self._locked, blocked_apps=self._settings.blocked_apps,
+            locked=self._locked or self._settings.screen_mode == "Privacy Mode", blocked_apps=self._settings.blocked_apps,
         )
         self.tool_executor.update_settings(self._settings)
         save_settings(self._settings)
@@ -1021,11 +1209,13 @@ class DesktopPetApp(QObject):
         self._cancel_highlights()
         self.live.close_preload()
         self.hotkeys.close()
+        self.ghost_monitor.stop()
         self.underline_monitor.stop()
         self.direct_draw.hide()
         self.reminder_engine.stop()
         self.network.stop()
         self.live.stop_session(wait=True)
+        self.text.cancel_pending()
         self._settings.pet_x, self._settings.pet_y = self._pet.x(), self._pet.y()
         save_settings(self._settings)
         self.brain_db.close()

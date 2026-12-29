@@ -1,11 +1,15 @@
-Desktop AI Pet 4.0.1 | Windows verification
+Desktop AI Pet v4.1.0 | Windows checks
 
-Run Setup-and-Check.bat in a clean folder. Windows-Diagnostics.bat checks the selected formats without recording. Use only your own Gemini key when running Live. These manual checks send content to Gemini.
+Run Setup-and-Check.bat in a fresh extraction with Python 3.11 x64.
+For offline checks after installation use Windows-Diagnostics.bat.
 
-1. Confirm the mic starts off. Toggle voice and wait for Listening. Ask a normal question, a quiet question and a question containing a natural pause. Compare 320 and 800 ms.
-2. Watch input and filtered levels. Mute the device. A zero-valued stream should show No input after 2.5 seconds and clear on restored signal. A missing stream should reopen or show a device error.
-3. Test speaker and headphones separately. Compare duplex and interrupt settings. Reopen Settings after saving to check persistence.
-4. Stop mid-reply and verify device release. Repeat in one-turn mode. Try text chat during Live and confirm the indicator stays accurate.
-5. With voice off, highlight a non-sensitive test image. Verify the mic stays off. Test the explicit follow-up option separately.
-6. Test Ctrl+Shift+P and session stop while connecting. Test clear history mid-turn. Confirm old transcripts do not return.
-7. Disconnect a selected USB microphone and verify the app does not silently select a different label. Re-select devices if Windows changes their input numbers.
+Optional end-to-end checks on your own account
+1. Test API in Settings > Gemini uses generated sample requests and consumes API quota.
+2. Start voice. Wait for Listening, ask a question, then stop during playback. Restart immediately and confirm fresh audio.
+3. Compare Auto on speakers and Headphones with a headset. Try changing reply speed and the pause.
+4. With voice off, highlight non-sensitive demo text. Cancel a preview. Then try an approved, edited image and confirm the mic stays off.
+5. Lock privacy and try voice and highlight. Unlock only when ready.
+6. Drag the pet, quit and restart. Try fullscreen hide and restore with a video player or presentation.
+7. If desired, create a temporary reminder. Verify its spoken result when online and cancel any remaining test reminder.
+
+Use a non-sensitive screen for testing. Never share an API key, settings file, local database or a private screenshot.

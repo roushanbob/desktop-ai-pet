@@ -8,10 +8,11 @@ import psutil
 from PySide6.QtCore import QEventLoop, QTimer, qVersion
 from PySide6.QtWidgets import QApplication
 from src import main, __version__
+from src.config import AppSettings
 
 def benchmark():
     # Never open a personal configuration or enable global hooks, network or mic.
-    main.load_settings = main.AppSettings
+    main.load_settings = AppSettings
     app = QApplication([])
     pet_app = main.DesktopPetApp(app)
     pet = pet_app._pet

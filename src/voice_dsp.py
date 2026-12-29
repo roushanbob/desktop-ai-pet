@@ -11,6 +11,7 @@ class SpeechDetector:
         self.model = SileroVAD(16000)
         self.pending = bytearray()
         self.probability = 0.
+        self.updated = False
 
     def __call__(self, x):
         import numpy as np
@@ -20,48 +21,63 @@ class SpeechDetector:
             self.probability = float(self.model.process(bytes(self.pending[:2048])))
             del self.pending[:2048]
             probs.append(self.probability)
+        self.updated = bool(probs)
         return max(probs, default=self.probability)
 
 
 class RenderReference:
     """Pair 24 kHz post-EQ playback with capture without sharing native APM calls."""
     def __init__(self):
-        self.frames = deque(maxlen=50)
+        self.frames = deque(maxlen=100)
         self.partial = bytearray()
         self.lock = threading.Lock()
         self.output_ms = 0
         self.input_ms = 0
-        self._np = None
-        self._resample_poly = None
+        self._filter = None
+        self._history = None
 
     def feed(self, data):
-        if self._resample_poly is None:
-            from scipy.signal import resample_poly
-            import numpy as np
-            self._resample_poly = resample_poly
-            self._np = np
-        np = self._np
-        resample_poly = self._resample_poly
-        # 240 samples per 10 ms @ 24 kHz. Preserve partial packet boundaries.
+        """Keep the 24-to-16 kHz filter state while delivering every 10 ms on time."""
+        import numpy as np
         with self.lock:
             self.partial.extend(data)
             size = len(self.partial) // 480 * 480
-            if size:
-                audio = np.frombuffer(bytes(self.partial[:size]), "<i2").astype(np.float32)
-                del self.partial[:size]
-                mono = resample_poly(audio, 2, 3).round().clip(-32768, 32767).astype("<i2").tobytes()
-                self.frames.extend(mono[i:i+320] for i in range(0, len(mono), 320))
+            if not size:
+                return
+            if self._filter is None:
+                from scipy.signal import firwin, upfirdn
+                self._filter = 2 * firwin(61, 1/3, window=("kaiser", 5.0))
+                self._resample = upfirdn
+            if self._history is None:
+                self._history = np.zeros(30, dtype="<i2")
+            audio = np.frombuffer(bytes(self.partial[:size]), "<i2")
+            del self.partial[:size]
+            joined = np.concatenate((self._history, audio))
+            self._history = joined[-30:].copy()
+            # 30 previous input samples = 20 output samples. Exclude filter tail.
+            mono = self._resample(self._filter, joined, up=2, down=3)[20:20+len(audio)*2//3]
+            pcm = np.clip(np.rint(mono), -32768, 32767).astype("<i2").tobytes()
+            self.frames.extend(pcm[i:i+320] for i in range(0, len(pcm), 320))
 
     def clear(self):
+        self.trim_to_tail(0)
+
+    def trim_to_tail(self, tail_ms):
+        keep = max(0, int(round(tail_ms / 10)))
         with self.lock:
-            self.frames.clear()
+            while len(self.frames) > keep:
+                self.frames.popleft()
             self.partial.clear()
+            self._history = None
 
     def next_frame(self):
         with self.lock:
+            if not self.frames:
+                delay = self.output_ms + self.input_ms
+                return bytes(320), max(0, min(500, delay))
             # References waiting here have already spent part of the device latency.
-            delay = self.output_ms + self.input_ms - max(0, len(self.frames)-1) * 10
-            return (self.frames.popleft() if self.frames else bytes(320)), max(0, min(500, delay))
+            delay = self.output_ms + self.input_ms - max(0, len(self.frames) - 1) * 10
+            return self.frames.popleft(), max(0, min(500, delay))
 
 
 class WebRtc:
@@ -109,10 +125,14 @@ class Interruption:
         threshold = (85 if self.headphones else 190) / cleaner.sensitivity
         voiced = cleaner.active and cleaner.raw_level >= threshold
         if cleaner.detector is not None:
-            voiced = voiced and cleaner.prob >= (.30 if self.headphones else .48)
+            voiced = voiced and cleaner.prob >= (.26 if self.headphones else .40)
         elif not self.headphones:
             voiced = voiced and cleaner.raw_level >= max(360, cleaner.noise * 3.2)
-        self.hits = self.hits + count if voiced else 0
+        updated = getattr(cleaner, "detector_updated", True)
+        if not voiced:
+            self.hits = 0
+        elif updated or self.hits > 0:
+            self.hits += count
         if self.hits < (960 if self.headphones else 1600):
             return None
         result = list(self.lead)

@@ -92,7 +92,7 @@ def main():
     check("PortAudio", lambda: import_module("sounddevice").get_portaudio_version()[1])
     check("Selected microphone", input_format)
     check("Default speaker", output_format)
-    for module in ("win32gui","pythoncom"):
+    for module in ("win32gui","pythoncom","win32crypt"):
         check(module, lambda name=module: import_module(name))
     return int(bool(errors))
 

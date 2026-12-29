@@ -22,7 +22,8 @@ def failure(exc):
         return "access"
     if has("429", "resource_exhausted", "quota", "rate limit"):
         return "quota"
-    if has("404", "not found", "not supported", "unsupported", "1008", "deprecated", "not available", "empty reply"):
+    if has("404", "not found", "not supported", "unsupported", "1007", "1008",
+           "invalid argument", "invalid_argument", "deprecated", "not available", "empty reply"):
         return "model"
     if isinstance(exc, TimeoutError) or has("timeout", "timed out"):
         return "timeout"
@@ -88,7 +89,7 @@ def classify(models):
         name = (model.name or "").removeprefix("models/")
         if not name.startswith("gemini-") or any(x in name for x in (
             "translate", "transcribe", "tts", "robotics", "embedding", "image", "duplex",
-            "computer-use", "deep-research", "vision-only", "audio-dialog-translate"
+            "extended-thinking", "computer-use", "deep-research", "vision-only", "audio-dialog-translate"
         )):
             continue
         methods = {a.lower() for a in (model.supported_actions or [])}
@@ -295,7 +296,7 @@ def diagnose(settings):
         primary = check("Text chat", text[:2], lambda m: generate(m, "Reply OK"))
         check("Screen vision", text[:2], lambda m: "blue" in generate(
             m, [frame, "Name the solid color in English in one word."]).lower())
-        check("Voice fallback input", text[:2], lambda m: generate(
+        check("Audio input", text[:2], lambda m: generate(
             m, [sound, frame, "Ignore silence. Reply OK."]))
         async def voice_tests():
             async with client.aio as api:

@@ -1,26 +1,35 @@
-# Desktop AI Pet v4.0.1 • Windows x64
+# Desktop AI Pet v4.1.0 • Windows x64
 
-## ZIP se setup
+## Pehli baar setup
 
-1. Purane pet ko tray menu se **Quit** karein. Downloaded ZIP ko ek naye writable folder mein **Extract All** karein.
-2. 64-bit Python 3.11 aur Python launcher chahiye. **Setup-and-Check.bat** chalayein. Internet se dependencies install hongi aur tests chalenge.
-3. **Start-Pet.bat** chalayein. Setup wizard mein apni Gemini API key enter karein. Key local Windows profile mein save hoti hai. ZIP mein koi key included nahi hai.
-4. Pet par click karein ya **Ctrl+Shift+V** dabayein. **Listening** aane ke baad bolein. Right-click se chat aur mic signal levels dikhenge. Wahi shortcut active voice ko stop karta hai.
-5. **Ctrl+Shift+P** privacy lock toggle karta hai. **Ctrl+Shift+H** sirf pet ki visibility badalta hai. Settings kholne, conversation clear karne aur Quit karne par voice session stop hota hai.
+1. Purane pet ko tray se **Quit** karo. ZIP ko ek naye folder mein **Extract All** karo. Purani files ke upar copy mat karo.
+2. Python **3.11 x64** aur Python launcher (`py`) chahiye. Agar missing hain, [Python for Windows](https://www.python.org/downloads/windows/) se install karo.
+3. **Setup-and-Check.bat** chalao. Pehli baar internet chahiye. Script isi folder mein .venv bana kar dependencies aur tests chalati hai.
+4. Checks pass hone par **Start-Pet.bat** chalao. Aage se sirf isi launcher ki zarurat hai.
+5. Wizard ya **Settings → General & Voice** mein Gemini API key daalo. [Google AI Studio](https://aistudio.google.com/apikey) se key mil sakti hai. Internet, model access aur available quota Gemini chat aur voice ke liye chahiye.
+6. **Settings → Gemini → Test API** optional hai. Ye sample prompts, blue test image aur silence se network check karta hai aur API quota use kar sakta hai. Aapki screen, microphone aur chat history is test mein use nahi hoti.
 
-## Mic tuning
+Is ZIP mein Python source aur Windows launchers hain. Optional installer build ka naam `DesktopPetAI-v4.1.0-Setup-x64.exe` hai. Normal setup ke liye EXE ki zarurat nahi hai.
 
-- General & Voice mein pause ka default 320 ms hai. Bolte waqt thoda rukte hain to **650–800 ms** try karein. Local detector aur Gemini ko same pause milta hai. Server ka actual reply time network aur model par depend karta hai.
-- Mic & Audio mein Windows default ya specific input select karein. Same naam ke devices par input number check karein. USB reconnect ke baad numbering badle to device dobara select karein.
-- Auto profile aur 135% se start karein. Dheemi voice ke liye 180% compare karein. Headphones profile sirf headphones ke saath use karein. Low CPU par speaker interruption aur local speech-end detection disabled hain.
-- Continuous mode default hai. Ek jawab ke baad band karne ke liye General & Voice mein **Turn mic off automatically after one reply** check karein.
-- Full duplex aur barge-in naye profiles mein ON hain. Pet ke reply ke dauran bhi processed room audio Gemini ko ja sakta hai. Sirf interrupt hone par buffered voice bhejne ke liye Full duplex OFF karein. Reply ke dauran voice rokne ke liye Allow voice interrupt OFF karein.
-- Default Shift + Drag se highlight image Gemini ko jaati hai. Mic pehle OFF tha to answer ke liye OFF rahega. Settings → Shortcuts mein **Open mic after highlighting** opt-in aur **Underline Trigger → Disabled** available hain. Pehle se active mic par image bhejte waqt 3 seconds tak ke recent packets buffer ho sakte hain.
+## Roz ka use
 
-## Agar awaaz na aaye
+| Action | Default shortcut |
+|---|---|
+| Mic start ya stop | Pet par left-click ya Ctrl+Shift+V |
+| Chat | Pet par right-click |
+| Hide ya show | Ctrl+Shift+H |
+| Mic aur screen privacy lock | Ctrl+Shift+P |
+| Highlight | Shift + Drag ya Ctrl+Shift+S |
 
-- **No input** ka matlab lagataar digital zeros hain. Windows input meter, physical mute aur desktop microphone access check karein. Input aur Filtered dBFS mein -96 digital silence ke paas hai. Drops badh rahe hain to system load aur USB connection check karein.
-- **Opening mic** ya **Reopening mic** ke dauran bolna shuru na karein. Error par device selection, speaker aur Windows-Diagnostics.bat check karein.
-- Connection fail par chat mein error dekhein. Live voice internet aur valid Gemini access par depend karti hai. Check-Voice-Delay.bat cloud voice chalaata hai.
+- Mic start hone par **Listening** ka wait karo. **No input** dikhe toh Windows mic access, mute aur selected device check karo. Ek reply ke baad mic band karne ka option General & Voice mein hai.
+- Laptop speaker par **Auto** ya **Noisy Room** try karo. Headphones ke saath **Headphones** select karo. Full duplex isi mode mein active hota hai. Agar pet pause par jaldi jawab de raha ho toh 320 ms se 500–800 ms try karo.
+- **Mic & Audio** mein mic, room, sensitivity, EQ, reply speed, volume aur speech detection badal sakte ho. **Pet** tab mein fullscreen auto-hide, moods aur Windows startup milenge.
+- **Windows-Diagnostics.bat** dependencies, audio formats aur offline tests check karta hai. **Check-Voice-Delay.bat** se normal Live session ke timings milte hain. Is mode ki baatcheet Gemini ko jaati hai.
 
-Source ZIP ke saath installer included nahi hai. Optional installer build ka naam `DesktopPetAI-v4.0.1-Setup-x64.exe` hai.
+## Privacy aur existing data
+
+- Purana profile `%APPDATA%\DesktopPetAI` mein reuse hota hai. Agar old key settings mein plain text mein thi toh naya version use Windows account protection ke saath save karta hai. Older builds is nayi key ko read nahi karte. Old aur new apps ko ek saath mat chalao. Backup files ya key share mat karo.
+- New profiles mein **Quick Controls off** hain. Enable karne par Wi-Fi, Bluetooth, brightness, volume aur YouTube control available hain. Existing preferences preserve hoti hain.
+- Highlight preview default se on hai. Close-up ho toh usi ka preview milega. Edited image ko check karke approve karo. Preview off karne par poore monitor ka screenshot aur zoomed crop bina review ja sakte hain. Highlight se mic default mein off hi rehta hai agar pehle off tha.
+- Live **Screen Vision** on karne se confirmation ke baad poore display ki images bina har frame ke preview ke jaati hain. Screen sharing rokne ke liye Privacy Mode use karo. Pet ko hide karne se voice band nahi hoti.
+- Local memory on hone par chats is PC par save hoti hain aur relevant context Gemini ko ja sakta hai. Clear se chat history delete hoti hai. Profile facts alag se Memory & Profile mein manage karo. **Remove-Local-Data.bat** shared profile aur reminders bhi delete karta hai.

@@ -88,8 +88,10 @@ class Cleaner:
                                btype="highpass",fs=16000,output="sos")
         self.state=np.zeros((len(self.sos),2))
         self.spectrum=None
+        self.prev_mask=None
         self.ambient=[]
         self.detector=None
+        self.detector_updated=True
         self.active=False
         self.raw_level=0.
         self.soft_speech=False
@@ -135,22 +137,32 @@ class Cleaner:
         ratio={"Noisy Room":2.4,"Quiet Room":1.15,"Headphones":1.2,"Auto":1.35}.get(self.mode,1.35)
         threshold=max(28,self.noise*ratio)/self.sensitivity
         self.prob=0.
+        self.detector_updated=True
         if self.detector is not None:
             try:
-                self.prob=self.detector(x)
+                self.prob=float(self.detector(x))
+                self.detector_updated=bool(getattr(self.detector,"updated",True))
             except Exception as exc:
                 self.detector=None
+                self.detector_updated=True
                 log.warning("Switching to energy detection: %s",exc)
-        vad_threshold=(.35 if self.mode=="Noisy Room" else .16)/self.sensitivity
-        speech=self.prob>=vad_threshold
-        # Allow soft/whispered speech with lower energy and lower Silero confidence.
-        quiet_energy=level>=max(22.,threshold*.60) and self.prob>=.04
+        # Keep Silero thresholds resilient to noise; sensitivity trims gently without
+        # pushing thresholds into constant room hiss.
+        sens_for_vad=max(0.7,min(1.5,float(self.sensitivity)))
+        vad_threshold=(.50 if self.mode=="Noisy Room" else .28)/sens_for_vad
+        speech=bool(self.prob>=vad_threshold)
+        # Allow soft/whispered speech outside Noisy Room only above a sane energy floor.
+        quiet_energy=(
+            self.mode not in ("Low CPU","Noisy Room")
+            and level>=max(45.,threshold*.70)
+            and self.prob>=.08
+        )
         low_energy_speech=False
         if self.detector is not None and self.mode!="Low CPU":
-            low_energy_speech=quiet_energy and not speech
+            low_energy_speech=bool(quiet_energy and not speech)
             speech=speech or low_energy_speech
         if self.detector is None:
-            speech=level>threshold
+            speech=bool(level>threshold)
             if self.mode=="Low CPU":
                 fft=np.fft.rfft(x)
                 mag=np.abs(fft)
@@ -158,19 +170,28 @@ class Cleaner:
                     dominant=int(np.argmax(mag))
                     dominant_hz=dominant*16000/max(2,len(x))
                     concentration=float(mag[dominant]/max(1.,np.sum(mag)))
-                    if 70 <= dominant_hz < 300 and concentration>.55:
+                    # Reject steady narrowband fan/mains hum without dropping human vowels.
+                    if 50 <= dominant_hz <= 125 and concentration>.80 and level<max(400.,threshold*3.0):
                         speech=False
-        # Reject isolated clicks while preserving soft speech onset quickly.
-        self.onset = min(3200,self.onset+len(x)) if speech else 0
-        if self.hang==0 and (self.detector is None or self.mode=="Noisy Room" or low_energy_speech):
-            speech = self.onset >= (1280 if low_energy_speech else 640)
-        # Retain the actual voice decision separately from the hangover.
-        self.soft_speech = bool(speech and self.detector is not None and self.prob >= .04)
+        # Reject isolated clicks while preserving clear speech onset quickly.
+        if speech:
+            if self.detector is None or self.detector_updated or self.onset > 0:
+                self.onset = min(3200,self.onset+len(x))
+        else:
+            self.onset = 0
+        if self.hang==0:
+            if low_energy_speech:
+                speech = self.onset >= 1280
+            elif self.detector is None or self.mode=="Noisy Room":
+                speech = self.onset >= 640
+            elif self.prob < vad_threshold * 1.5:
+                speech = self.onset >= 640
+        self.soft_speech = bool(speech and self.detector is not None and self.prob >= .08)
         if speech:
             self.hang=1920
         else:
             self.hang=max(0,self.hang-len(x))
-        self.active=speech or self.hang>0
+        self.active=bool(speech or self.hang>0)
         if not self.active:
             # Track steady ambient level slowly. Never learn a loud burst as the floor.
             if self.mode in ("Auto","Noisy Room"):
@@ -185,26 +206,42 @@ class Cleaner:
             else:
                 self.noise=.93*self.noise+.07*min(level,self.noise*2+35)
         if self.apm is not None:
-            # Boost active/soft speech clearly, but drop confirmed silence low so
-            # Gemini Live server VAD detects end-of-speech immediately.
-            quiet = not self.active and not self.onset and level < max(28, self.noise * ratio)
+            # WebRTC APM already runs AGC. Apply only a gentle trim and smooth attack/release
+            # so noise bursts never jump +26 dB and confirmed silence drops cleanly.
+            quiet = not self.active and not self.onset and (
+                self.detector is not None or level < max(28, self.noise * ratio)
+            )
             idle_gain = {"Noisy Room": .08, "Quiet Room": .18}.get(self.mode, .14)
-            boost = np.clip(2400 / max(level, 1.), 1.0, 2.2) if (self.active and level < 1600) else 1.0
-            target = idle_gain if quiet else (self.sensitivity * boost)
-            new = target if target > self.gain else self.gain + .5 * (target - self.gain)
+            user_trim = float(np.clip(self.sensitivity, 0.6, 1.5))
+            soft_boost = float(np.clip(1100 / max(level, 1.), 1.0, 1.45)) if (self.active and 20 < level < 900) else 1.0
+            active_target = min(1.8, user_trim * soft_boost)
+            # While Silero is waiting for its first 32 ms window on a rising sound,
+            # hold previous gain instead of crushing the first syllable down to idle_gain.
+            if quiet and not self.detector_updated and level >= max(45., threshold * .70):
+                target = max(self.gain, 0.85)
+            else:
+                target = idle_gain if quiet else active_target
+            alpha = .35 if target > self.gain else .30
+            new = self.gain + alpha * (target - self.gain)
             x *= np.linspace(self.gain, new, len(x))
-            self.gain = new
+            self.gain = float(new)
             return pcm(x * min(1., 29200/max(1., float(np.max(np.abs(x))))))
         if self.mode not in ("Quiet Room","Low CPU","Headphones"):
-            fft=np.fft.rfft(x)
+            window=np.hanning(len(x))
+            fft=np.fft.rfft(x*window)
             mag=np.abs(fft)
             if self.spectrum is None or len(self.spectrum)!=len(mag):
                 self.spectrum=np.full_like(mag,self.noise*np.sqrt(len(x))*.45)
             if not self.active and not self.onset and level<threshold*2:
                 self.spectrum=.9*self.spectrum+.1*mag
-            strength=1.25 if self.mode=="Noisy Room" else .70
-            mask=np.clip(1-strength*self.spectrum/(mag+1),.32,1)
-            x=np.fft.irfft(fft*mask,n=len(x))
+            strength=1.15 if self.mode=="Noisy Room" else .65
+            raw_mask=np.clip(1-strength*self.spectrum/(mag+1),.45,1)
+            if self.prev_mask is None or len(self.prev_mask)!=len(raw_mask):
+                mask=raw_mask
+            else:
+                mask=.6*self.prev_mask+.4*raw_mask
+            self.prev_mask=mask
+            x=np.fft.irfft(np.fft.rfft(x)*mask,n=len(x))
         if self.active:
             target=np.clip(3200/max(level,1),.40,6.5)*self.sensitivity
         elif level>threshold:

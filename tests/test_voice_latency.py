@@ -177,7 +177,9 @@ def test_streaming_two_utterances_and_muted_tail(monkeypatch):
         def abort(self): pass
 
     c = NS(detector=True, apm=True, echo=None, sensitivity=1, raw_level=1000)
+    processed = []
     def process(block):
+        processed.append(block)
         c.active = any(block)
         c.prob = .9 if c.active else 0.
         return block
@@ -203,9 +205,15 @@ def test_streaming_two_utterances_and_muted_tail(monkeypatch):
                 m._speaker_active_until = time.monotonic()+2
             for block in [b"\x01\x00"*320]*10 + [bytes(640)]*30:
                 before = len(data)
+                count = len(processed)
                 callbacks[0](block, 320, None, None)
-                while len(data) == before:
-                    await asyncio.sleep(0)
+                # Suppressed silence gets processed without reopening the audio stream.
+                if i < 2 and len(markers) > i and not any(block):
+                    while len(processed) == count:
+                        await asyncio.sleep(0)
+                else:
+                    while len(data) == before:
+                        await asyncio.sleep(0)
         m._suppress_playback_until_turn_end = True
         turn = NS(parts=[NS(inline_data=NS(data=bytes(960)))])
         yield NS(server_content=NS(model_turn=turn, turn_complete=True))
@@ -216,8 +224,9 @@ def test_streaming_two_utterances_and_muted_tail(monkeypatch):
     async def run():
         await asyncio.wait_for(m._live_session_main("gemini-test"), 4)
     asyncio.run(run())
-    assert markers == [26, 66] and len(data) == 120
-    assert not any(b"".join(data[80:]))
+    assert markers == [26, 52] and len(data) == 92
+    assert data[:52] == ([b"\x01\x00"*320]*10 + [bytes(640)]*16)*2
+    assert not any(b"".join(data[52:]))
     assert s.last_live_model == "gemini-test"
 
 
