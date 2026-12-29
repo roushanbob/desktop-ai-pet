@@ -1,6 +1,18 @@
-# Desktop AI Pet v4.1.0 • Windows x64
+# Desktop AI Pet v4.2.0 • Windows x64
 
-## Pehli baar setup
+## Windows installer
+
+[GitHub release](https://github.com/roushanbob/desktop-ai-pet/releases/tag/v4.2.0) se `DesktopPetAI-v4.2.0-Setup-x64.exe` download karo. Purane pet ko tray se Quit karo aur setup chalao. Python installer mein included hai. Gemini ke liye apni API key chahiye.
+
+## Settings → Pet
+
+- **Balanced** default hai. Voice pehli baar use karte waqt engine load hone mein kuch seconds lag sakte hain. Agar voice bahut use karte ho toh **Keep voice ready** on karo. Isse startup par extra RAM lagegi.
+- **Gaming** full-screen apps mein pet chhupata hai aur animation ki frequency kam karta hai. Fullscreen app band karne par pet wapas aata hai agar aapne manually hide nahi kiya tha.
+- **Battery Saver** animation aur foreground checks aur dheere chalata hai. Ye manual mode hai.
+- Dono modes mein voice on demand rahegi. Pehle se chal raha mic hide karne se band nahi hota. Uske liye Ctrl+Shift+V ya Privacy Lock use karo.
+- Screenshot ke sensitive text ka scan local worker mein hota hai. Aakhri scan ke 25 seconds baad worker band hota hai. Agle scan mein model dobara load ho sakta hai. Preview approve karne se pehle khud bhi check karo.
+
+## Source ZIP ka setup
 
 1. Purane pet ko tray se **Quit** karo. ZIP ko ek naye folder mein **Extract All** karo. Purani files ke upar copy mat karo.
 2. Python **3.11 x64** aur Python launcher (`py`) chahiye. Agar missing hain, [Python for Windows](https://www.python.org/downloads/windows/) se install karo.
@@ -9,7 +21,7 @@
 5. Wizard ya **Settings → General & Voice** mein Gemini API key daalo. [Google AI Studio](https://aistudio.google.com/apikey) se key mil sakti hai. Internet, model access aur available quota Gemini chat aur voice ke liye chahiye.
 6. **Settings → Gemini → Test API** optional hai. Ye sample prompts, blue test image aur silence se network check karta hai aur API quota use kar sakta hai. Aapki screen, microphone aur chat history is test mein use nahi hoti.
 
-Is ZIP mein Python source aur Windows launchers hain. Optional installer build ka naam `DesktopPetAI-v4.1.0-Setup-x64.exe` hai. Normal setup ke liye EXE ki zarurat nahi hai.
+Is ZIP mein Python source aur Windows launchers hain. Optional installer build ka naam `DesktopPetAI-v4.2.0-Setup-x64.exe` hai. Normal setup ke liye EXE ki zarurat nahi hai.
 
 ## Roz ka use
 

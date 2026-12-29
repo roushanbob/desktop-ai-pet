@@ -76,6 +76,13 @@ class VoiceWarmup:
                 return result
         return await asyncio.to_thread(make_processors, profile)
 
+    def discard(self):
+        """Drop an unused pair without disabling future opt-in warm-up."""
+        with self.lock:
+            slot, self.slot = self.slot, None
+        if slot:
+            slot[1].cancel()
+
     def close(self):
         with self.lock:
             self.closed = True

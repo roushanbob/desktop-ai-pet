@@ -77,7 +77,9 @@ class DirectUnderlineMonitor(QObject):
         self._points: List[Tuple[int, int]] = []
         self._overlay = NeonUnderlineOverlay()
         self._timer = QTimer(self)
-        self._timer.setInterval(self._IDLE_POLL_MS)
+        self._started = False
+        self._idle_interval = self._IDLE_POLL_MS
+        self._timer.setInterval(self._idle_interval)
         self._timer.timeout.connect(self._poll)
 
     def configure(self, trigger: str, sound_enabled: bool = True, locked: bool = False,
@@ -88,12 +90,27 @@ class DirectUnderlineMonitor(QObject):
         self._locked = locked
         if self._locked or self._trigger == "Disabled":
             self.cancel_pending()
+        self._sync_polling()
 
-    def start(self) -> None:
-        if sys.platform == "win32" and not self._timer.isActive():
+    def set_activity(self, mode, visible):
+        self._idle_interval = {"Gaming": 110, "Battery Saver": 125}.get(mode, self._IDLE_POLL_MS)
+        if not visible:
+            self._idle_interval = max(110, self._idle_interval)
+        if not self._dragging and self._timer.interval() != self._idle_interval:
+            self._timer.setInterval(self._idle_interval)
+
+    def _sync_polling(self):
+        if not self._started or self._locked or self._trigger == "Disabled":
+            self._timer.stop()
+        elif sys.platform == "win32" and not self._timer.isActive():
             self._timer.start()
 
+    def start(self) -> None:
+        self._started = True
+        self._sync_polling()
+
     def stop(self) -> None:
+        self._started = False
         self._timer.stop()
         self.cancel_pending()
 
@@ -106,7 +123,7 @@ class DirectUnderlineMonitor(QObject):
             self._dragging = False
             self._points.clear()
             self._overlay.hide()
-            self._timer.setInterval(self._IDLE_POLL_MS)
+            self._timer.setInterval(self._idle_interval)
 
     def _finalize_capture(self, pts: List[Tuple[int, int]]) -> None:
         if self._locked:
@@ -146,7 +163,7 @@ class DirectUnderlineMonitor(QObject):
             else:
                 pts = list(self._points)
                 self._dragging = False
-                self._timer.setInterval(self._IDLE_POLL_MS)
+                self._timer.setInterval(self._idle_interval)
                 self._points.clear()
                 self._overlay.hide()
                 if len(pts) >= 2:

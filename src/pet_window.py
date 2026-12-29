@@ -37,6 +37,7 @@ class _SmoothSpriteCanvas(QWidget):
         self.anim_state = "idle"
         self.action_fx: str = ""  # "reminder" | "control" | "highlight" | "memory" | "locked" | "error" | "happy"
         self.hovered = False
+        self.performance_mode = "Balanced"
         self._phase = 0.0
         self._movie: Optional[QMovie] = None
         self.setFixedSize(size_px, size_px)
@@ -46,16 +47,16 @@ class _SmoothSpriteCanvas(QWidget):
         self._anim_timer.timeout.connect(self._tick_anim)
 
     def _target_interval_ms(self) -> int:
-        if (
-            self.celebrate
-            or self.action_fx
-            or self.hovered
-            or self.anim_state in ("speaking", "listening", "thinking", "dragging")
-        ):
-            return 33  # ~30 FPS responsive active motion
+        if self.celebrate or self.action_fx or self.anim_state == "dragging":
+            return {"Gaming": 66, "Battery Saver": 83}.get(self.performance_mode, 33)
+        if self.anim_state in ("speaking", "listening", "thinking"):
+            return {"Gaming": 66, "Battery Saver": 83}.get(self.performance_mode, 50)
         if self.anim_state == "sleep":
-            return 333  # ~3 FPS ultra-low CPU while sleeping
-        return 100  # ~10 FPS low-CPU idle
+            return {"Gaming": 400, "Battery Saver": 500}.get(self.performance_mode, 300)
+        return {"Gaming": 180, "Battery Saver": 240}.get(self.performance_mode, 100)
+
+    def sync_clock(self):
+        self._anim_timer.setInterval(self._target_interval_ms())
 
     def _tick_anim(self) -> None:
         target = self._target_interval_ms()
@@ -76,16 +77,13 @@ class _SmoothSpriteCanvas(QWidget):
         if self._movie is movie:
             return
         if self._movie is not None:
-            try:
-                self._movie.frameChanged.disconnect(self.update)
-            except Exception:
-                pass
             self._movie.stop()
         self._movie = movie
-        if self._movie is not None:
-            self._movie.frameChanged.connect(self.update)
-            if self.isVisible():
-                self._movie.start()
+        # One paint clock samples the movie and advances the motion effects.
+        # Avoid independent paint requests for movie frames between ticks.
+        self.sync_clock()
+        if self._movie is not None and self.isVisible():
+            self._movie.start()
         self.update()
 
     def hideEvent(self, event):
@@ -324,6 +322,7 @@ class PetWindow(QWidget):
     right_clicked = Signal()
     position_changed = Signal(int, int)
     hide_requested = Signal()
+    visibility_changed = Signal(bool)
 
     def __init__(self, pet_size: int = 148, sleep_timeout_sec: int = 180, parent=None):
         super().__init__(parent)
@@ -400,6 +399,9 @@ class PetWindow(QWidget):
 
         self.skin = "Robo"
         self._movies = OrderedDict()
+        self._release_timer = QTimer(self)
+        self._release_timer.setSingleShot(True)
+        self._release_timer.timeout.connect(self._release_hidden_movies)
         self._render_px = 0
         self.set_pet_size(self._pet_size)
 
@@ -449,18 +451,47 @@ class PetWindow(QWidget):
                 return self._movie_for("idle") if key != "idle" else None
             movie = QMovie(str(path))
             movie.setScaledSize(QSize(px, px))
-            movie.setCacheMode(QMovie.CacheMode.CacheNone)
-            if key == "sleep":
-                movie.setSpeed(55)
+            # Cache only short, small loops. The two-entry LRU bounds retention.
+            cache = (px <= 192
+                     and not self.skin.startswith("Local") and 0 < movie.frameCount() <= 24)
+            movie.setCacheMode(QMovie.CacheMode.CacheAll if cache else QMovie.CacheMode.CacheNone)
             self._movies[key] = movie
             if len(self._movies) > 2:
                 self._movies.popitem(last=False)
         self._movies.move_to_end(key)
-        return self._movies[key]
+        movie = self._movies[key]
+        mode = self._sprite_canvas.performance_mode
+        if key == "sleep":
+            speed = {"Gaming": 28, "Battery Saver": 23}.get(mode, 38)
+        elif key in ("idle", "coding", "surprised"):
+            speed = {"Gaming": 40, "Battery Saver": 30}.get(mode, 88 if key == "idle" else 72)
+        else:
+            speed = {"Gaming": 92, "Battery Saver": 80}.get(mode, 100)
+        if movie.speed() != speed:
+            movie.setSpeed(speed)
+        return movie
+
+    def set_performance_mode(self, mode):
+        self._sprite_canvas.performance_mode = mode
+        self._sprite_canvas.sync_clock()
+        self._apply_effective_sprite()
+
+    def _release_hidden_movies(self):
+        if not self.isVisible():
+            self._sprite_canvas.set_movie(None)
+            self._movies.clear()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # A compositor capture hides and restores the widget in the same turn.
+        self._release_timer.start(750)
+        self.visibility_changed.emit(False)
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._release_timer.stop()
         self._apply_effective_sprite()
+        self.visibility_changed.emit(True)
 
     def event(self, event):
         if event.type() == event.Type.DevicePixelRatioChange and hasattr(self, "_movies"):
@@ -489,7 +520,7 @@ class PetWindow(QWidget):
         if state not in ("idle", "listening", "thinking", "speaking", "dragging"):
             state = "idle"
         self._core_state = state
-        self._sprite_canvas.anim_state = state
+        self._sprite_canvas.anim_state = "sleep" if state == "idle" and self._is_sleeping else state
         if state != "idle":
             self._is_sleeping = False
             self._sleep_timer.stop()
@@ -516,6 +547,7 @@ class PetWindow(QWidget):
         if fx not in valid:
             return
         self._sprite_canvas.action_fx = fx
+        self._sprite_canvas.sync_clock()
         self._sprite_canvas.update()
         if duration_ms > 0:
             self._action_fx_timer.start(duration_ms)
@@ -606,6 +638,8 @@ class PetWindow(QWidget):
         return "idle"
 
     def _apply_effective_sprite(self) -> None:
+        if not self.isVisible():
+            return
         key = self._resolve_sprite_key()
         movie = self._movie_for(key)
         self._sprite_canvas.set_movie(movie)
@@ -687,6 +721,7 @@ class PetWindow(QWidget):
         super().enterEvent(event)
         self._hide_btn_timer.stop()
         self._sprite_canvas.hovered = True
+        self._sprite_canvas.update()
         self._position_hide_btn()
         self._hide_btn.show()
         self._hide_btn.raise_()

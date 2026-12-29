@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 APP_DIR_NAME = "DesktopPetAI"
 BACKUP_NAME = "settings.bak"
 VOICE_CONTROLS_VERSION = 5
+PERFORMANCE_MODES = ("Balanced", "Gaming", "Battery Saver")
 
 DEFAULT_LIVE_MODELS = [
     "gemini-3.8-live",
@@ -70,6 +71,8 @@ class AppSettings:
     language: str = "Auto"
     settings_theme: str = "Midnight"
     pet_size: int = 148
+    performance_mode: str = "Balanced"
+    keep_voice_ready: bool = False
     auto_ghost_enabled: bool = True
     context_moods_enabled: bool = True
     sound_cues_enabled: bool = True
@@ -246,6 +249,9 @@ def _read_settings(path: Path) -> Optional[AppSettings]:
             if type(version) is not int or version < 3:
                 filtered["prefer_fallback_voice"] = False
         defaults = AppSettings()
+        if filtered.get("performance_mode") not in PERFORMANCE_MODES:
+            filtered["performance_mode"] = defaults.performance_mode
+        filtered["keep_voice_ready"] = filtered.get("keep_voice_ready") is True
         if not isinstance(filtered.get("memory_notes", ""), str):
             filtered["memory_notes"] = ""
         filtered["memory_enabled"] = filtered.get("memory_enabled") is True

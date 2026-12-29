@@ -187,17 +187,24 @@ SENSITIVE = re.compile(
 )
 
 
-def mask_lines(image, entries):
-    draw = ImageDraw.Draw(image)
-    count = 0
+def _sensitive_rows(height, entries):
+    spans = []
     for points, text, *_ in entries:
-        if not SENSITIVE.search(text):
-            continue
-        _, ys = zip(*points)
-        # Cover the entire line, including values recognized separately from labels.
-        draw.rectangle((0, max(0, int(min(ys))-5), image.width-1, int(max(ys))+5), fill="black")
-        count += 1
-    return count
+        if SENSITIVE.search(text):
+            _, ys = zip(*points)
+            spans.append((max(0, int(min(ys))-5), min(height-1, int(max(ys))+5)))
+    return spans
+
+
+def _mask_rows(image, rows):
+    draw = ImageDraw.Draw(image)
+    for top, bottom in rows:
+        draw.rectangle((0, top, image.width-1, bottom), fill="black")
+    return len(rows)
+
+
+def mask_lines(image, entries):
+    return _mask_rows(image, _sensitive_rows(image.height, entries))
 
 
 def _get_ocr_engine():
@@ -216,7 +223,7 @@ def _get_ocr_engine():
     return _OCR_ENGINE
 
 
-def local_scan(image):
+def sensitive_rows(image):
     import numpy as np
     kind, engine = _get_ocr_engine()
     if kind == "v3":
@@ -230,7 +237,12 @@ def local_scan(image):
         lines, _ = engine(np.asarray(image), use_cls=False)
         if not lines:
             raise ValueError("No readable text")
-    return mask_lines(image, lines)
+    return _sensitive_rows(image.height, lines)
+
+
+def local_scan(image):
+    from src.ocr_worker import scan_rows
+    return _mask_rows(image, scan_rows(image))
 
 
 def edit(image, rect, mode):

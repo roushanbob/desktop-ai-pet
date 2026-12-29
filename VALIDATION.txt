@@ -1,4 +1,4 @@
-Desktop AI Pet v4.1.0 | Test scope
+Desktop AI Pet v4.2.0 | Test scope
 
 Windows x64, Python 3.11.9, PySide6 6.12.1, google-genai 3.12.0.
 Run Windows-Diagnostics.bat after setup to repeat local checks.
@@ -6,3 +6,5 @@ Run Windows-Diagnostics.bat after setup to repeat local checks.
 Offline coverage includes synthetic 20 ms audio blocks, speech detection, echo reduction, simulated stream and quota errors, stop and restart, one-turn closure, speaker guards, saved audio settings, Windows key protection, privacy previews, late transcript cancellation, local memory, multilingual chat handling, reminders, shortcut conflicts, single instance handling, settings and animation states.
 
 Tests use temporary profiles and simulated cloud traffic. Some checks for retired fallback engines are skipped. No real conversation, microphone recording, screen upload or hardware control is required. Account access, model availability, network delay, actual room acoustics and device-specific behavior need live verification.
+
+v4.2.0 adds checks for clean startup, saved performance preferences, animation state transitions, fullscreen restoration, voice standby, idle workers, disabled gesture timers and isolated OCR with generated images. The Windows installer smoke test runs the bundled OCR worker and verifies a redaction. See BENCHMARK.md for measurement details.

@@ -9,7 +9,8 @@ Name "Desktop AI Pet ${VERSION}"
 OutFile "..\dist\${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\DesktopPetAI"
 RequestExecutionLevel user
-SetCompressor /SOLID zlib
+SetCompressor /SOLID lzma
+SetCompressorDictSize 32
 CRCCheck force
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "DesktopPetAI"

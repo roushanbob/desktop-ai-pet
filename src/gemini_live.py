@@ -385,6 +385,12 @@ class GeminiLiveManager(QObject):
         if not self._settings.prefer_fallback_voice:
             self._warmup.prepare(self._settings)
 
+    def suspend_preload(self):
+        """Release only standby processors. A live session owns its own pair."""
+        with self._session_lock:
+            self._preloading = False
+            self._warmup.discard()
+
     def close_preload(self):
         self._preloading = False
         self._warmup.close()

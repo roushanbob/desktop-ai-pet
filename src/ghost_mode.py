@@ -216,11 +216,21 @@ class GhostModeMonitor(QObject):
         self._auto_ghost_enabled: bool = True
         self._context_moods_enabled: bool = True
 
+        self._interval = interval_ms
         self._started = False
         self._timer = QTimer(self) if QTimer is not None else None
         if self._timer is not None:
             self._timer.setInterval(interval_ms)
             self._timer.timeout.connect(self._poll)
+
+    def set_activity(self, mode, visible):
+        if self._timer is None:
+            return
+        interval = {"Gaming": 500, "Battery Saver": 900}.get(mode, self._interval)
+        if not visible:
+            interval = max(interval, 800 if self._auto_ghost_enabled else 2000)
+        if interval != self._timer.interval():
+            self._timer.setInterval(interval)
 
     def configure(self, auto_ghost_enabled: bool, context_moods_enabled: bool) -> None:
         self._auto_ghost_enabled = auto_ghost_enabled

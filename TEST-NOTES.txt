@@ -1,4 +1,4 @@
-Desktop AI Pet v4.1.0 | Windows checks
+Desktop AI Pet v4.2.0 | Windows checks
 
 Run Setup-and-Check.bat in a fresh extraction with Python 3.11 x64.
 For offline checks after installation use Windows-Diagnostics.bat.
@@ -13,3 +13,10 @@ Optional end-to-end checks on your own account
 7. If desired, create a temporary reminder. Verify its spoken result when online and cancel any remaining test reminder.
 
 Use a non-sensitive screen for testing. Never share an API key, settings file, local database or a private screenshot.
+
+Performance checks
+- Try each mode under Settings > Pet and quit and reopen. Confirm your room, voice and other preferences stay intact.
+- Try fullscreen with Gaming, then switch back to Balanced. Check that a manually hidden pet stays hidden.
+- Verify hidden voice and reminders still work. Hide does not mute the mic.
+- Scan a demo image twice. Check for the local worker to exit about 25 seconds after the last scan.
+- Compare a fresh launch with Keep voice ready off and on. Restart between trials.

@@ -1,12 +1,24 @@
-# Desktop AI Pet v4.1.0
+# Desktop AI Pet v4.2.0
 
 An animated Windows desktop companion with Gemini Live voice, multilingual chat, screen explanations, local memory and reminders.
 
-**[Download the Windows x64 installer](https://github.com/roushanbob/desktop-ai-pet/releases/download/v4.1.0/DesktopPetAI-v4.1.0-Setup-x64.exe)** · [Release notes and checksum](https://github.com/roushanbob/desktop-ai-pet/releases/tag/v4.1.0) · [Hinglish guide](START-HERE.md)
+**[Download the Windows x64 installer](https://github.com/roushanbob/desktop-ai-pet/releases/download/v4.2.0/DesktopPetAI-v4.2.0-Setup-x64.exe)** · [Release notes and checksum](https://github.com/roushanbob/desktop-ai-pet/releases/tag/v4.2.0) · [Hinglish guide](START-HERE.md)
 
 Quit the old pet from the system tray before installing. The Windows 10/11 x64 installer includes Python and the local voice processors. The installer is unsigned. Verify its SHA-256 against the release checksum. Gemini needs your own API key and internet access.
 
 To run from source, extract into a fresh folder, install Python 3.11 x64 and run `Setup-and-Check.bat`, then `Start-Pet.bat`. Both versions use the same Windows profile. Saved keys migrate to Windows account protection, so earlier versions may require re-entry.
+
+## Performance modes
+
+Open **Settings → Pet**. Balanced starts with voice on demand. Select **Keep voice ready** if you prefer to load the audio engine at startup for a faster first conversation. The first use of voice or text loads additional libraries that may stay in memory until you quit.
+
+| Mode | What changes |
+| --- | --- |
+| Balanced | Regular animation and optional voice preparation |
+| Gaming | Hides the pet during fullscreen apps, lowers paint frequency and checks the foreground less often |
+| Battery Saver | Slows idle and active animations and spaces out desktop checks |
+
+Gaming and Battery Saver preserve your Balanced standby preference. Microphone filtering, audio quality, global shortcuts, chat, memory and reminders remain available. The separate Low CPU audio profile still changes speech processing. See [how to measure performance](BENCHMARK.md).
 
 ## What is included
 

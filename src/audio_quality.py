@@ -1,8 +1,6 @@
 """Local 16 kHz capture, 24 kHz rendering and playback-reference echo control."""
 import logging
 import threading
-import numpy as np
-from scipy import signal
 from src.voice_dsp import SpeechDetector, WebRtc, RenderReference
 
 log = logging.getLogger(__name__)
@@ -33,26 +31,34 @@ def microphone(settings):
     raise RuntimeError("Selected microphone disconnected. Choose another in Audio Quality.")
 
 def rms(x):
+    import numpy as np
     return float(np.sqrt(np.mean(x*x))) if len(x) else 0.
 
 def pcm(x):
+    import numpy as np
     return np.clip(np.rint(x),-32000,32000).astype("<i2").tobytes()
 
 def samples(data):
+    import numpy as np
     return np.frombuffer(data,dtype="<i2").astype(np.float32)
 
 class Echo:
     """Align recent speaker output by normalized correlation, then subtract its fitted direct path."""
     def __init__(self):
+        import numpy as np
         self.ref=np.empty(0,np.float32)
         self.lock=threading.Lock()
 
     def feed(self,data):
+        import numpy as np
+        from scipy import signal
         x=signal.resample_poly(samples(data),2,3)
         with self.lock:
             self.ref=np.concatenate((self.ref,x))[-11200:]
 
     def remove(self,x):
+        import numpy as np
+        from scipy import signal
         with self.lock:
             ref=self.ref
         n=len(x)
@@ -77,6 +83,8 @@ def end_pause(seconds, noisy=False, command=False):
 class Cleaner:
     """One instance per stream. Silero probability controls gain and noise estimation."""
     def __init__(self,settings,echo=None):
+        import numpy as np
+        from scipy import signal
         self.mode=getattr(settings,"audio_mode","Auto")
         self.echo=echo if self.mode not in ("Headphones","Low CPU") else None
         self.sensitivity=np.clip(getattr(settings,"mic_sensitivity",135),50,220)/100
@@ -119,6 +127,8 @@ class Cleaner:
         return f"{dsp} • {vad}{warning}"
 
     def process(self, data):
+        import numpy as np
+        from scipy import signal
         if not data:
             return b""
         if self.apm is not None:
@@ -256,6 +266,8 @@ class Cleaner:
 
 class Speaker:
     def __init__(self,settings):
+        import numpy as np
+        from scipy import signal
         eq=getattr(settings,"speaker_eq","Clear")
         self.weight={"Warm":-.23,"Natural":0.}.get(eq,.35)
         self.sos=signal.butter(2,[1300,4300],btype="bandpass",fs=24000,output="sos")
@@ -264,6 +276,8 @@ class Speaker:
         self.limiter=1.
 
     def process(self,data):
+        import numpy as np
+        from scipy import signal
         x=samples(data)
         if not len(x):
             return b""
@@ -278,6 +292,7 @@ class Speaker:
 class Tempo:
     """Pitch-preserving playback speed. Flush the filter after a pause."""
     def __init__(self,settings):
+        import numpy as np
         self.speed=int(np.clip(getattr(settings,"voice_speed",100),80,125))
         self.graph=None
         self.initial = bytearray()
@@ -307,6 +322,7 @@ class Tempo:
         return result
 
     def _stretch(self,data):
+        import numpy as np
         if self.speed==100 or (not data and self.graph is None):
             return data
         import av
@@ -344,5 +360,6 @@ def decode(path):
 
 
 def calibrate(frames):
+    import numpy as np
     values=[rms(samples(frame)) for frame in frames]
     return int(np.clip(np.median(values),8,2000))

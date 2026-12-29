@@ -166,6 +166,32 @@ class SettingsDialog(QDialog):
         hint.setObjectName('HintText')
         hint.setWordWrap(True)
         choices.addWidget(hint)
+        from src.config import PERFORMANCE_MODES
+        title = QLabel("Performance")
+        title.setObjectName("SectionTitle")
+        choices.addWidget(title)
+        self.performance_mode = DropDown()
+        self.performance_mode.addItems(PERFORMANCE_MODES)
+        self.performance_mode.setCurrentText(settings.performance_mode)
+        choices.addWidget(self.performance_mode)
+        self.mode_help = QLabel()
+        self.mode_help.setObjectName("HintText")
+        self.mode_help.setWordWrap(True)
+        choices.addWidget(self.mode_help)
+        self.keep_voice_ready = QCheckBox("Keep voice ready for a faster first reply")
+        self.keep_voice_ready.setChecked(settings.keep_voice_ready)
+        choices.addWidget(self.keep_voice_ready)
+
+        def explain_mode(mode):
+            self.keep_voice_ready.setEnabled(mode == "Balanced")
+            self.auto_ghost.setEnabled(mode != "Gaming")
+            self.mode_help.setText({
+                "Balanced": "Normal motion. Voice loads on first use. Keeping it ready uses more memory.",
+                "Gaming": "Always hide in fullscreen and reduce animation. Voice loads on demand.",
+                "Battery Saver": "Slower animations and fewer background checks. Voice loads on demand.",
+            }.get(mode, ""))
+        self.performance_mode.currentTextChanged.connect(explain_mode)
+        explain_mode(self.performance_mode.currentText())
         choices.addStretch(1)
         self.pause = QSpinBox()
         self.pause.setRange(250, 1500)
@@ -366,7 +392,7 @@ class SettingsDialog(QDialog):
         sc_footer.addWidget(reset_sc_btn)
         sc_layout.addLayout(sc_footer)
         sc_layout.addStretch(1)
-        tabs.addTab(behavior, 'Pet')
+        scroll_tab(behavior, 'Pet')
         from src.config import DEFAULT_LIVE_MODELS, DEFAULT_TEXT_MODELS, DEFAULT_VOICES
         api = QWidget()
         api_layout = QVBoxLayout(api)
@@ -622,6 +648,8 @@ class SettingsDialog(QDialog):
             screen_mode=self.share_mode.currentText(),
             review_before_sharing=self.review_share.isChecked(),
             review_highlights=self.review_gesture.isChecked(),
+            performance_mode=self.performance_mode.currentText(),
+            keep_voice_ready=self.keep_voice_ready.isChecked(),
             auto_ghost_enabled=self.auto_ghost.isChecked(),
             context_moods_enabled=self.context_moods.isChecked(),
             auto_redact=self.redact.isChecked(),
@@ -700,7 +728,6 @@ class DesktopPetApp(QObject):
         )
         self.ghost_monitor.fullscreen_changed.connect(self._pet.set_ghost_mode)
         self.ghost_monitor.activity_mood_changed.connect(self._pet.set_activity_mood)
-        self.ghost_monitor.configure(self._settings.auto_ghost_enabled, self._settings.context_moods_enabled)
 
         self._chat.voice_language = self._settings.language
         self.live.assistant_transcript.connect(self._chat.append_voice_answer)
@@ -729,6 +756,8 @@ class DesktopPetApp(QObject):
         self.underline_monitor.refused.connect(self.voice_status)
         self.direct_draw.refused.connect(self.voice_status)
 
+        self._pet.visibility_changed.connect(self._tune_polling)
+        self._configure_performance()
         self.menu = QMenu()
         for label, callback in [
             ('Chat', self.toggle_chat),
@@ -753,6 +782,26 @@ class DesktopPetApp(QObject):
             os.environ.get('PYTEST_CURRENT_TEST')
             or os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
         )
+
+    def _tune_polling(self, visible):
+        mode = self._settings.performance_mode
+        self.ghost_monitor.set_activity(mode, visible)
+        self.underline_monitor.set_activity(mode, visible)
+
+    def _configure_performance(self):
+        settings = self._settings
+        self._pet.set_performance_mode(settings.performance_mode)
+        self.ghost_monitor.configure(
+            settings.auto_ghost_enabled or settings.performance_mode == "Gaming",
+            settings.context_moods_enabled,
+        )
+        self._tune_polling(self._pet.isVisible())
+
+    def _configure_voice_standby(self):
+        if self._settings.keep_voice_ready and self._settings.performance_mode == "Balanced":
+            self.live.preload()
+        else:
+            self.live.suspend_preload()
 
     def _save_pet_position(self, x, y):
         self._settings.pet_x, self._settings.pet_y = int(x), int(y)
@@ -792,7 +841,7 @@ class DesktopPetApp(QObject):
         self.live.set_live_screen_enabled(False)
         self._chat.set_screen_vision(False)
         save_settings(self._settings)
-        self.ghost_monitor.configure(new_settings.auto_ghost_enabled, new_settings.context_moods_enabled)
+        self._configure_performance()
         if getattr(new_settings, "_key_warning", ""):
             self._chat.append_system_note(new_settings._key_warning)
             self._pet.show_bubble(new_settings._key_warning, duration_ms=7000)
@@ -809,7 +858,7 @@ class DesktopPetApp(QObject):
         for client in (self.text, self.live):
             client.update_settings(self._settings)
         if not self._is_headless_test():
-            self.live.preload()
+            self._configure_voice_standby()
         self._pet.set_pet_size(self._settings.pet_size)
         self._pet.set_companion(self._settings.skin, companion.level(self._settings))
         self._chat.voice_language = self._settings.language
@@ -821,7 +870,7 @@ class DesktopPetApp(QObject):
         self.tray.show()
         self.register_shortcuts()
         if not self._is_headless_test():
-            self.live.preload()
+            self._configure_voice_standby()
             self.underline_monitor.configure(
                 trigger=getattr(self._settings, 'underline_drag_trigger', 'Shift + Drag'),
                 sound_enabled=bool(getattr(self._settings, 'sound_cues_enabled', True)),
@@ -1207,6 +1256,8 @@ class DesktopPetApp(QObject):
     def shutdown(self):
         self._voice_requested = False
         self._cancel_highlights()
+        from src import ocr_worker
+        ocr_worker.close()
         self.live.close_preload()
         self.hotkeys.close()
         self.ghost_monitor.stop()
@@ -1226,6 +1277,8 @@ class DesktopPetApp(QObject):
 
 
 def main():
+    from src.performance import limit_worker_threads
+    limit_worker_threads()
     if '--remove-local-data' in sys.argv or '--uninstall-cleanup' in sys.argv:
         from src.cleanup import cleanup
         try:
