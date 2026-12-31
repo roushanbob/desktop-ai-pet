@@ -94,6 +94,12 @@ class ReminderEngine(QObject):
         self._thread = threading.Thread(target=self._run_loop, name="ReminderEngine", daemon=True)
         self._thread.start()
 
+    def set_activity(self, mode: str) -> None:
+        """Use less frequent reminder checks while preserving exact due delivery."""
+        interval = {"Gaming": 30.0, "Battery Saver": 60.0}.get(mode, 15.0)
+        if interval != self._poll_interval:
+            self._poll_interval = max(1.0, float(interval))
+
     def stop(self) -> None:
         self._stop_event.set()
         if self._thread is not None and self._thread.is_alive():

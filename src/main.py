@@ -791,6 +791,8 @@ class DesktopPetApp(QObject):
     def _configure_performance(self):
         settings = self._settings
         self._pet.set_performance_mode(settings.performance_mode)
+        self.network.set_activity(settings.performance_mode)
+        self.reminder_engine.set_activity(settings.performance_mode)
         self.ghost_monitor.configure(
             settings.auto_ghost_enabled or settings.performance_mode == "Gaming",
             settings.context_moods_enabled,
@@ -878,14 +880,21 @@ class DesktopPetApp(QObject):
             )
             self.ghost_monitor.start()
             self.underline_monitor.start()
-        self.network.start()
-        self.reminder_engine.start()
+        # Reveal the pet and shortcuts first. Start the polling engines after
+        # the UI has had a complete event-loop turn.
+        QTimer.singleShot(180, self._start_background_services)
         if self.brain_db.recovered:
             self.brain_db.recovered = False
             self._chat.append_system_note(
                 'Your local memory and reminders file was damaged, so a new one was started. '
                 'The old file is kept as brain.damaged.db. Please set your reminders again.')
         self.voice_status(getattr(self._settings, '_key_warning', '') or 'Mic OFF — click pet or press shortcut')
+
+    def _start_background_services(self) -> None:
+        if getattr(self.app, "closingDown", lambda: False)():
+            return
+        self.network.start()
+        self.reminder_engine.start()
 
     def _on_screen_vision_toggled(self, enabled: bool) -> None:
         if enabled and (self._locked or self._settings.screen_mode == 'Privacy Mode'):

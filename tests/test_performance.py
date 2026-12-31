@@ -146,7 +146,7 @@ def test_polling_pauses_and_resumes(app, monkeypatch):
     assert not monitor._timer.isActive()
     monitor.configure("Shift + Drag")
     monitor.set_activity("Battery Saver", True)
-    assert monitor._timer.isActive() and monitor._timer.interval() == 125
+    assert monitor._timer.isActive() and monitor._timer.interval() == 200
     monitor._dragging = True
     monitor._timer.setInterval(8)
     monitor.set_activity("Gaming", False)
@@ -160,6 +160,9 @@ def test_limit_only_sets_a_default(monkeypatch):
     monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
     performance.limit_worker_threads()
     assert os.environ["OPENBLAS_NUM_THREADS"] == "1"
+    assert os.environ["MKL_NUM_THREADS"] == "1"
+    assert os.environ["OMP_NUM_THREADS"] == "1"
+    assert os.environ["NUMEXPR_NUM_THREADS"] == "1"
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "3")
     performance.limit_worker_threads()
     assert os.environ["OPENBLAS_NUM_THREADS"] == "3"

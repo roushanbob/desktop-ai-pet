@@ -60,7 +60,7 @@ def _trigger_modifiers_held(trigger: str) -> bool:
 class DirectUnderlineMonitor(QObject):
     """Lightweight dual-rate modifier + mouse-drag neon underline monitor (no global hooks)."""
 
-    _IDLE_POLL_MS = 80    # ~12.5 Hz idle check (low CPU wakeups)
+    _IDLE_POLL_MS = 100   # ~10 Hz idle check (lower CPU wakeups)
     _ACTIVE_POLL_MS = 8   # ~120 FPS smooth tracking while dragging
 
     bundle_ready = Signal(object)  # CaptureBundle
@@ -93,7 +93,7 @@ class DirectUnderlineMonitor(QObject):
         self._sync_polling()
 
     def set_activity(self, mode, visible):
-        self._idle_interval = {"Gaming": 110, "Battery Saver": 125}.get(mode, self._IDLE_POLL_MS)
+        self._idle_interval = {"Gaming": 160, "Battery Saver": 200}.get(mode, self._IDLE_POLL_MS)
         if not visible:
             self._idle_interval = max(110, self._idle_interval)
         if not self._dragging and self._timer.interval() != self._idle_interval:

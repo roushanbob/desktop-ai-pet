@@ -3,7 +3,7 @@
 ; Installs per-user (no Admin UAC required) and launches the First-Time Setup Wizard automatically after install.
 
 #define MyAppName "DesktopPetAI"
-#define MyAppVersion "4.2.0"
+#define MyAppVersion "4.3.0"
 #define MyAppPublisher "DesktopPetAI"
 #define MyAppExeName "DesktopPetAI.exe"
 

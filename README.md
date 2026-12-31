@@ -1,8 +1,8 @@
-# Desktop AI Pet v4.2.0
+# Desktop AI Pet v4.3.0
 
 An animated Windows desktop companion with Gemini Live voice, multilingual chat, screen explanations, local memory and reminders.
 
-**[Download the Windows x64 installer](https://github.com/roushanbob/desktop-ai-pet/releases/download/v4.2.0/DesktopPetAI-v4.2.0-Setup-x64.exe)** · [Release notes and checksum](https://github.com/roushanbob/desktop-ai-pet/releases/tag/v4.2.0) · [Hinglish guide](START-HERE.md)
+**[Download the Windows x64 installer](https://github.com/roushanbob/desktop-ai-pet/releases/download/v4.3.0/DesktopPetAI-v4.3.0-Setup-x64.exe)** · [Release notes and checksum](https://github.com/roushanbob/desktop-ai-pet/releases/tag/v4.3.0) · [Hinglish guide](START-HERE.md)
 
 Quit the old pet from the system tray before installing. The Windows 10/11 x64 installer includes Python and the local voice processors. The installer is unsigned. Verify its SHA-256 against the release checksum. Gemini needs your own API key and internet access.
 

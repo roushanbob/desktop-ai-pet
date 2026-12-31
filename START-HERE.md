@@ -1,8 +1,8 @@
-# Desktop AI Pet v4.2.0 • Windows x64
+# Desktop AI Pet v4.3.0 • Windows x64
 
 ## Windows installer
 
-[GitHub release](https://github.com/roushanbob/desktop-ai-pet/releases/tag/v4.2.0) se `DesktopPetAI-v4.2.0-Setup-x64.exe` download karo. Purane pet ko tray se Quit karo aur setup chalao. Python installer mein included hai. Gemini ke liye apni API key chahiye.
+[GitHub release](https://github.com/roushanbob/desktop-ai-pet/releases/tag/v4.3.0) se `DesktopPetAI-v4.3.0-Setup-x64.exe` download karo. Purane pet ko tray se Quit karo aur setup chalao. Python installer mein included hai. Gemini ke liye apni API key chahiye.
 
 ## Settings → Pet
 
@@ -21,7 +21,7 @@
 5. Wizard ya **Settings → General & Voice** mein Gemini API key daalo. [Google AI Studio](https://aistudio.google.com/apikey) se key mil sakti hai. Internet, model access aur available quota Gemini chat aur voice ke liye chahiye.
 6. **Settings → Gemini → Test API** optional hai. Ye sample prompts, blue test image aur silence se network check karta hai aur API quota use kar sakta hai. Aapki screen, microphone aur chat history is test mein use nahi hoti.
 
-Is ZIP mein Python source aur Windows launchers hain. Optional installer build ka naam `DesktopPetAI-v4.2.0-Setup-x64.exe` hai. Normal setup ke liye EXE ki zarurat nahi hai.
+Is ZIP mein Python source aur Windows launchers hain. Optional installer build ka naam `DesktopPetAI-v4.3.0-Setup-x64.exe` hai. Normal setup ke liye EXE ki zarurat nahi hai.
 
 ## Roz ka use
 

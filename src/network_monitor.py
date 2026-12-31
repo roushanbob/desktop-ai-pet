@@ -108,6 +108,12 @@ class NetworkMonitor(QObject):
         self._thread = threading.Thread(target=self._run_loop, name="NetworkMonitor", daemon=True)
         self._thread.start()
 
+    def set_activity(self, mode: str) -> None:
+        """Reduce connectivity wakeups in low-power modes."""
+        interval = {"Gaming": 60.0, "Battery Saver": 120.0}.get(mode, 30.0)
+        if interval != self._interval:
+            self._interval = interval
+
     def stop(self) -> None:
         self._stop_event.set()
         if self._thread is not None and self._thread.is_alive():

@@ -112,6 +112,9 @@ class BrainDB:
             cur.execute("PRAGMA synchronous=NORMAL;")
             cur.execute("PRAGMA foreign_keys=ON;")
             cur.execute("PRAGMA busy_timeout=5000;")
+            cur.execute("PRAGMA cache_size=-8192;")
+            cur.execute("PRAGMA temp_store=MEMORY;")
+            cur.execute("PRAGMA mmap_size=16777216;")
             cur.execute("PRAGMA secure_delete=ON;")
             existed = cur.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'"
